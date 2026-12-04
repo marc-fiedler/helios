@@ -1,0 +1,179 @@
+# Integrations: Gravity, Singularity, MCP
+
+## 1. Vendored contracts
+
+Both services publish their gRPC contract as a `.proto` file. Helios **copies** them into
+`crates/helios-proto/proto/` and compiles clients with `protox` + `tonic-build` (no `protoc`
+needed, same as Singularity's server):
+
+| Helios path | Source of truth | Package |
+|---|---|---|
+| `proto/gravity/v1/catalog.proto` | `gravity/src/gravity/grpc_api/catalog.proto` (v2.1.0) | `snakenet.gravity.v1` |
+| `proto/singularity/v1/singularity.proto` | `singularity/crates/singularity-grpc/proto/singularity/v1/singularity.proto` | `singularity.v1` |
+
+`scripts/check-protos.sh` diffs the vendored copies against the sibling repositories (when present)
+and fails on drift; run it before releases. Both upstreams promise "only add, never renumber", so an
+older vendored copy keeps working — refreshing is needed only to use new fields.
+
+## 2. Gravity
+
+### 2.1 Calls Helios makes
+
+| Purpose | RPC | When |
+|---|---|---|
+| verify key + load the selected Agent (name, system prompt) | `AgentCatalog.Get({id \| name})` | every chat request (cached per key, §2.3) |
+| list Agents as models | `AgentCatalog.Search({query: ""})` | `GET /v1/models` |
+| planner tool `helios_discover_mcp_tools` | `McpToolCatalog.Discover({query, page_size})` | planning |
+| planner tool `helios_get_mcp_tool`, plan validation, worker mounting | `McpToolCatalog.Get({name})` | planning + execution |
+| protocol Skill | `SkillCatalog.Get({name})` | run start, if configured |
+
+Agent Skills (`Agent.skills`) are appended to the persona as "Available skills: name — description"
+in iteration 1; loading their bodies on demand is a later enhancement.
+
+### 2.2 Authentication
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant H as Helios
+    participant G as Gravity gRPC
+    C->>H: x-access-key: K
+    H->>G: AgentCatalog.Get<br/>metadata x-snakenet-token: HELIOS_SNAKENET_TOKEN<br/>metadata x-access-key: K
+    alt valid
+        G-->>H: Agent
+    else unknown / disabled / wrong purpose
+        G-->>H: UNAUTHENTICATED
+        H-->>C: 401 invalid_access_key
+    else user without entitlements
+        G-->>H: PERMISSION_DENIED
+        H-->>C: 403 permission_denied
+    end
+```
+
+Every Gravity call of a run (discover, get tool, skill) uses the **requesting user's** key, so the
+user only ever plans with items visible to them (including their own private ones) — Helios never
+widens visibility.
+
+### 2.3 Caching
+
+`gravity.rs` wraps the client in a TTL cache keyed by `(user_fp, rpc, key)`, TTL
+`HELIOS_GRAVITY_CACHE_SECS` (default 60 s, 0 disables). Negative results (`NOT_FOUND`) are cached
+for 10 s; `UNAUTHENTICATED` is never cached, so a re-enabled key works immediately.
+
+### 2.4 Status mapping
+
+| gRPC status | Helios error |
+|---|---|
+| `UNAUTHENTICATED` | 401 `invalid_access_key` |
+| `PERMISSION_DENIED` | 403 `permission_denied` |
+| `NOT_FOUND` | 404 `model_not_found` (Agent) / plan validation error (MCP Tool, Skill → built-in fallback) |
+| `UNAVAILABLE`, `DEADLINE_EXCEEDED` | one retry, then 502 `upstream_error` |
+| other | 502 `upstream_error` |
+
+Deadline per call: 5 s (`Get`), 10 s (`Search`/`Discover`).
+
+## 3. Singularity
+
+### 3.1 Collections
+
+Project `acme` → Singularity project/collection `helios-project-acme`. Singularity names allow
+`A-Za-z0-9_-`, 1–64 chars, case-insensitive, so Helios project names are limited to 49 chars
+(64 − len(`helios-project-`)) with the same alphabet. The collection is created by Singularity on the
+first `IngestDialog`.
+
+### 3.2 Writing chat history — `IngestDialog`
+
+```mermaid
+sequenceDiagram
+    participant R as Run (completed turn)
+    participant M as Memory writer
+    participant S as Singularity
+    R->>M: chat_id changed
+    M->>M: debounce 2 s per chat
+    M->>S: IngestDialog{project_id: helios-project-acme,<br/>dialog_id: chat_id, turns: ALL visible turns,<br/>title, labels}
+    alt ok
+        S-->>M: status CREATED / UPDATED / UNCHANGED
+    else UNAVAILABLE
+        M->>M: retry 1 s, 5 s, 30 s, 2 min → give up, trace memory.failed
+    end
+```
+
+- `IngestDialog` **replaces** the transcript for a `dialog_id`, so Helios always sends all turns.
+  Long chats therefore re-embed fully on each turn; acceptable for iteration 1, the debounce
+  coalesces bursts.
+- Turns: `speaker = "user"` or the Agent's name; `content` = text (tool calls rendered as short
+  Markdown notes); `timestamp` = message time.
+- `title` = chat title (first user message, trimmed to 80 chars).
+- `labels`: `helios`, `agent:<agent name slug>`, `user:<user_fp>`.
+- `external_id` = `helios:chat:<chat_id>`.
+- Internal worker traffic is **not** ingested (it lives in traces); only what the user saw.
+
+### 3.3 Reading context — `Search`
+
+Before planning: `Search{query: last user message, projects: [collection], kinds: [DIALOG],
+labels: ["user:<user_fp>"], limit: HELIOS_MEMORY_HITS + 2}`; hits from the current chat
+(`source_key = dialog:<chat_id>`) are dropped, the rest (≤ `HELIOS_MEMORY_HITS`) become "Earlier in
+this project" snippets with title and date. The `user:` label keeps one user's chats out of another
+user's context inside a shared project.
+
+Turned off by `HELIOS_FEATURE_MEMORY=false` or `HELIOS_MEMORY_HITS=0`. Singularity being down never
+fails a chat: the search is skipped (traced), the ingest is retried later.
+
+## 4. MCP servers from Gravity
+
+### 4.1 What a Gravity "MCP Tool" is
+
+A Gravity MCP Tool is a catalog item whose `body` is a free-form JSON document describing **an MCP
+server** (and `nebula_references` lists the `${Nebula.<Tool>.<Key>}` placeholders it uses). Helios
+treats one Gravity MCP Tool as one mountable server; its individual functions become
+`<tool name>__<function>` tools for the worker.
+
+### 4.2 Accepted body shapes
+
+`mcp/spec.rs` normalises these into `McpServerSpec { name, transport }`:
+
+```jsonc
+// A — Claude/Cursor style, exactly one server
+{ "mcpServers": { "jira": { "url": "https://mcp.example/jira", "headers": { "Authorization": "Bearer ${Nebula.Jira.Token}" } } } }
+
+// B — a single remote server
+{ "type": "streamable-http", "url": "https://mcp.example/jira", "headers": { … } }   // also "http", "sse"
+
+// C — a single stdio server (only with HELIOS_MCP_ALLOW_STDIO=true)
+{ "command": "uvx", "args": ["mcp-server-git", "--repository", "/data/repo"], "env": { "TOKEN": "${Nebula.Git.Token}" } }
+```
+
+```mermaid
+flowchart TD
+    body["Gravity MCP Tool body"] --> shape{"shape"}
+    shape -- "mcpServers with 1 entry" --> one["take the entry"]
+    shape -- "mcpServers with >1 entry" --> bad1["not mountable:<br/>ambiguous"]
+    shape -- "url / type" --> http["Http / Sse transport"]
+    shape -- "command" --> stdio{"HELIOS_MCP_ALLOW_STDIO?"}
+    shape -- "anything else" --> bad2["not mountable:<br/>unknown shape"]
+    one --> shape
+    stdio -- no --> bad3["not mountable:<br/>stdio disabled"]
+    stdio -- yes --> sp["Stdio transport"]
+    http --> res["resolve placeholders"]
+    sp --> res
+    res -- "all resolved" --> ok["McpServerSpec"]
+    res -- "missing" --> bad4["not mountable:<br/>unresolved Nebula.X.Y"]
+```
+
+"Not mountable" reasons are returned to the planner by `helios_get_mcp_tool` (so it can pick another
+tool) and fail plan validation if the tool is still granted.
+
+### 4.3 Secret placeholders (`SecretResolver`)
+
+`${Nebula.<Tool>.<Key>}` is Nebula's syntax; Nebula is the snakeNet.org secret vault. Until a Nebula
+client exists, `EnvSecretResolver` resolves `${Nebula.Jira.Token}` from the environment variable
+`HELIOS_NEBULA__JIRA__TOKEN` (upper-cased, `.` → `__`). The trait stays, so a `NebulaSecretResolver`
+can replace it without touching callers (spike S4). Resolved values are registered with the tracer's
+redactor for the run.
+
+### 4.4 Client pool
+
+Per run, `mcp/pool.rs` opens each granted server at most once (rmcp client: streamable HTTP, SSE, or
+child process), shares it between the run's workers, lists functions once, and closes everything when
+the run ends or is cancelled. Function call timeout 120 s; results over 32 000 chars are truncated
+for the model (full result kept in the trace when `HELIOS_TRACE_CONTENT=full`).
