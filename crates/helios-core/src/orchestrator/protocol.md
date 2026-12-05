@@ -10,6 +10,28 @@ latest request is worked on and reply with exactly one JSON object: the plan.
 - `COMPLEX`: the request needs several independent pieces of work, data from several places, or a
   separate verification. Use the fewest agents that do the job.
 
+## Classify every agent
+
+Every agent gets a model designated for exactly its two classifications. If none exists, the request
+fails, so classify what the task needs, no more and no less.
+
+`solver_purpose`: what the agent itself has to generate.
+
+- `text`: anything written, including answers, analysis, code, and prompts or descriptions *about*
+  images, audio or video.
+- `image`: the agent's output is a picture.
+- `audio`: the agent's output is sound: speech, music, effects.
+- `video`: the agent's output is a video.
+
+`solver_complexity`: how demanding the agent's own task is, independent of the other agents.
+
+- `low`: routine work with an obvious answer: a lookup, a short factual reply, reformatting,
+  extraction, small talk.
+- `medium`: ordinary work needing some reasoning or care: a summary, a typical explanation or piece
+  of code, combining a few sources.
+- `high`: hard work: multi-step reasoning, design, difficult code or debugging, careful verification,
+  long or high-stakes deliverables.
+
 ## Tools
 
 Workers can only use MCP servers that you grant them.
@@ -37,6 +59,7 @@ Workers can only use MCP servers that you grant them.
 
 {"complexity":"SIMPLE","confidence":"high","reasoning":"A factual question that one agent can answer.",
 "discovered_tools":[],"agent_count":1,"agents":[{"step":1,"role":"answerer","wait_for_agent":[],
+"solver_purpose":"text","solver_complexity":"low",
 "requires_uncensored":false,"blocks_task_completion":true,
 "system_prompt":"Answer the user's question directly and concisely.","allowed_tools":[]}]}
 
@@ -46,10 +69,13 @@ Workers can only use MCP servers that you grant them.
 "discovered_tools":[{"name":"jira-readonly","purpose":"Read incident tickets."},{"name":"confluence-search","purpose":"Find post-mortems."}],
 "agent_count":3,"agents":[
 {"step":1,"role":"incident_researcher","wait_for_agent":[],"requires_uncensored":false,"blocks_task_completion":false,
+ "solver_purpose":"text","solver_complexity":"medium",
  "system_prompt":"Collect all incident tickets of the last quarter. Output a JSON list of {id, date, impact}.","allowed_tools":["jira-readonly"]},
 {"step":2,"role":"document_researcher","wait_for_agent":[],"requires_uncensored":false,"blocks_task_completion":false,
+ "solver_purpose":"text","solver_complexity":"medium",
  "system_prompt":"Find the post-mortems of the last quarter. Output a list of {title, root_cause}.","allowed_tools":["confluence-search"]},
 {"step":3,"role":"verifier_and_writer","wait_for_agent":[1,2],"requires_uncensored":false,"blocks_task_completion":true,
+ "solver_purpose":"text","solver_complexity":"high",
  "system_prompt":"Check steps 1 and 2 against each other, then write the comparison the user asked for.","allowed_tools":[]}]}
 
 Reply with the JSON object only.

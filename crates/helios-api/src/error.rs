@@ -41,7 +41,9 @@ pub fn status_of(error: &Error) -> StatusCode {
         Error::Conflict(_) | Error::RunConflict(_) => StatusCode::CONFLICT,
         Error::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
         Error::Upstream(_) | Error::InvalidPlan(_) => StatusCode::BAD_GATEWAY,
-        Error::NotConfigured(_) | Error::NoUncensoredModel(_) | Error::Database(_) => StatusCode::SERVICE_UNAVAILABLE,
+        Error::NotConfigured(_) | Error::NoUncensoredModel(_) | Error::NoSuitableModel(_) | Error::Database(_) => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
         Error::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
         Error::Config(_) | Error::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }

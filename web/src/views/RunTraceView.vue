@@ -133,6 +133,15 @@ const summarise = (payload) => JSON.stringify(payload);
             <Badge :variant="run.plan.confidence === 'low' ? 'warning' : 'outline'" class="ml-1">confidence {{ run.plan.confidence }}</Badge>
           </p>
           <p class="mt-2 text-muted-foreground">{{ run.plan.reasoning }}</p>
+          <ul class="mt-2 space-y-1 text-xs">
+            <li v-for="a in run.plan.agents" :key="a.step">
+              {{ a.step }} · {{ a.role }}
+              <template v-if="a.solver_purpose">
+                <Badge variant="outline" class="ml-1">{{ a.solver_purpose }}</Badge>
+                <Badge variant="outline" class="ml-1">{{ a.solver_complexity }} complexity</Badge>
+              </template>
+            </li>
+          </ul>
           <Button variant="ghost" size="sm" class="mt-2" @click="showRaw = !showRaw">{{ showRaw ? 'Hide' : 'Show' }} raw JSON</Button>
           <pre v-if="showRaw" class="mt-2 max-h-80 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs">{{ JSON.stringify(run.plan, null, 2) }}</pre>
         </CardContent>

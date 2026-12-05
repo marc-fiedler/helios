@@ -1,11 +1,14 @@
 //! OpenAI Chat Completions wire types. Unknown request fields are ignored: OpenAI clients add new
 //! ones over time.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::media::{Media, MediaKind};
 use crate::providers::{TokenUsage, ToolCallRequest};
 use crate::runs::{RunStatus, UsageBreakdown};
 
@@ -97,6 +100,18 @@ pub struct ResponseMessage {
     pub role: &'static str,
     /// `null` when the answer consists of tool calls only.
     pub content: Option<String>,
+    /// Pictures of the answer: `{"type": "image_url", "image_url": {"url": "data:image/…"}}`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(value_type = Vec<Object>)]
+    pub images: Vec<Value>,
+    /// Videos: `{"type": "video_url", "video_url": {"url": "data:video/…"}}`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(value_type = Vec<Object>)]
+    pub videos: Vec<Value>,
+    /// Audio files: `{"type": "audio_url", "audio_url": {"url": "data:audio/…"}}`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(value_type = Vec<Object>)]
+    pub audios: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schema(value_type = Vec<Object>)]
     pub tool_calls: Vec<ToolCallRequest>,
@@ -150,6 +165,16 @@ pub struct Delta {
     pub role: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    /// As in [`ResponseMessage`]; each file arrives whole, in one chunk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Vec<Object>>)]
+    pub images: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Vec<Object>>)]
+    pub videos: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Vec<Object>>)]
+    pub audios: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCallDelta>>,
 }
@@ -171,6 +196,16 @@ pub struct ChatCompletionChunk {
     pub choices: Vec<ChunkChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+}
+
+/// The files of one kind as OpenAI-style `<kind>_url` parts.
+pub(crate) fn media_parts(media: &[Arc<Media>], kind: MediaKind) -> Vec<Value> {
+    let key = format!("{}_url", kind.as_str());
+    media
+        .iter()
+        .filter(|m| m.kind == kind)
+        .map(|m| serde_json::json!({ "type": key, key.as_str(): { "url": m.url } }))
+        .collect()
 }
 
 /// Builds the chunks of one streamed completion.
@@ -203,6 +238,17 @@ impl Chunks {
 
     pub fn content(&self, text: String) -> ChatCompletionChunk {
         self.delta(Delta { content: Some(text), ..Default::default() }, None)
+    }
+
+    pub fn media(&self, media: &Arc<Media>) -> ChatCompletionChunk {
+        let one = |kind| Some(media_parts(std::slice::from_ref(media), kind)).filter(|p| !p.is_empty());
+        let delta = Delta {
+            images: one(MediaKind::Image),
+            videos: one(MediaKind::Video),
+            audios: one(MediaKind::Audio),
+            ..Default::default()
+        };
+        self.delta(delta, None)
     }
 
     pub fn tool_calls(&self, calls: &[ToolCallRequest]) -> ChatCompletionChunk {
@@ -269,7 +315,14 @@ mod tests {
 
     #[test]
     fn completion_message_shape() {
-        let message = ResponseMessage { role: "assistant", content: None, tool_calls: vec![] };
+        let message = ResponseMessage {
+            role: "assistant",
+            content: None,
+            images: vec![],
+            videos: vec![],
+            audios: vec![],
+            tool_calls: vec![],
+        };
         assert_eq!(serde_json::to_value(message).unwrap(), json!({"role":"assistant","content":null}));
     }
 

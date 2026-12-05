@@ -13,6 +13,7 @@ use helios_core::memory::Timing;
 use helios_core::orchestrator::settings::OrchestratorUpdate;
 use helios_core::providers::ProviderKind;
 use helios_core::providers::admin::{NewModel, NewProvider};
+use helios_core::specialisation::{SolverComplexity, SolverPurpose};
 use helios_core::testing::catalog::FakeCatalog;
 use helios_core::testing::gravity_server::{SNAKENET_TOKEN, spawn};
 use helios_core::testing::memory::FakeMemory;
@@ -120,6 +121,8 @@ impl TestApp {
                 censored: *censored,
                 enabled: true,
                 context_window: None,
+                purposes: vec![SolverPurpose::Text],
+                complexities: SolverComplexity::ALL.to_vec(),
             };
             ids.push(self.core.add_model(provider.id, model).await.expect("model").id);
         }
@@ -143,6 +146,8 @@ impl TestApp {
             censored: false,
             enabled: true,
             context_window: None,
+            purposes: vec![SolverPurpose::Text],
+            complexities: SolverComplexity::ALL.to_vec(),
         };
         self.core.add_model(provider, model).await.expect("model").id
     }

@@ -228,3 +228,26 @@ fn codex_models_skip_hidden_ones_and_carry_the_cursor() {
     assert_eq!(cursor.as_deref(), Some("more"));
     assert!(codex::parse_models(&json!({"id":2})).is_err());
 }
+
+#[test]
+fn files_in_mcp_results_of_both_clis_are_passed_on() {
+    let media = |events: Vec<ChatEvent>| -> Vec<String> {
+        events.into_iter().filter_map(|e| if let ChatEvent::Media(m) = e { Some(m.url) } else { None }).collect()
+    };
+    let mut claude = claude_code::Parser::new(false);
+    claude
+        .line(&json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "t1", "name": "mcp__paint__draw", "input": {}}]}}))
+        .unwrap();
+    let result = claude
+        .line(&json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}]}]}}))
+        .unwrap();
+    assert_eq!(media(result), ["data:image/png;base64,AAAA"]);
+
+    let codex = codex::Parser::default()
+        .line(&json!({"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "voice", "tool": "say",
+            "result": {"content": [{"type": "audio", "data": "BBBB", "mimeType": "audio/mpeg"}]}}}))
+        .unwrap();
+    assert_eq!(media(codex), ["data:audio/mpeg;base64,BBBB"]);
+}

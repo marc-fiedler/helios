@@ -71,6 +71,11 @@ check "models are discovered" 'length == 3 and all(.[]; .added | not)' "$(api PO
 model_id=$(api POST "/api/v1/providers/$provider_id/models" '{"model_id":"mock-orchestrator"}' | jq -r .id)
 check "a model can be marked uncensored" '.censored == false' \
   "$(api PUT "/api/v1/providers/$provider_id/models/$model_id" '{"censored":false}')"
+check "a new model is designated for text at every level" \
+  '.purposes == ["text"] and .complexities == ["low","medium","high"]' \
+  "$(api PUT "/api/v1/providers/$provider_id/models/$model_id" '{}')"
+check "an empty specialisation is refused" '.error.code == "invalid_request"' \
+  "$(api PUT "/api/v1/providers/$provider_id/models/$model_id" '{"purposes":[]}')"
 
 # ── chat ─────────────────────────────────────────────────────────────────────
 # Needs a Gravity that accepts $key and has the Agent "$agent": scripts/dev-stack.sh provides a fake.
@@ -115,6 +120,12 @@ stream=$(chat "$(ask "stream please $RANDOM" true)")
 chunks=$(grep '^data: {' <<<"$stream" | sed 's/^data: //' | jq -s .)
 check "stream chunks are well formed and end with stop" \
   'all(.[]; .object == "chat.completion.chunk") and .[0].choices[0].delta.role == "assistant" and .[-1].choices[0].finish_reason == "stop"' "$chunks"
+
+r=$(chat "$(ask "draw something $RANDOM" false)")
+check "a generated picture is returned" '.choices[0].message.images[0].image_url.url | startswith("data:image/png;base64,")' "$r"
+stream=$(chat "$(ask "draw it again $RANDOM" true)")
+check "a generated picture is streamed" 'any(.[]; .choices[0].delta.images[0].image_url.url // "" | startswith("data:image/"))' \
+  "$(grep '^data: {' <<<"$stream" | sed 's/^data: //' | jq -s .)"
 
 r=$(chat "$(ask "a complex task $RANDOM" false)")
 check "COMPLEX run: acknowledgement, workers and summary" \

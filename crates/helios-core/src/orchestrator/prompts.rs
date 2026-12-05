@@ -76,7 +76,8 @@ pub fn worker_input(request: &str, earlier: &str, memory: Option<&str>, inputs: 
 pub fn synthesis(agent: &Agent, instructions: Option<&str>) -> String {
     let system = format!(
         "{}\n\n## Now\nSummarise the following work results for the user. Answer the user's request directly. \
-         Mention failures and missing parts honestly. Do not mention internal step numbers.",
+         Mention failures and missing parts honestly. Do not mention internal step numbers. Files listed in \
+         `media_shown_to_user` have already been delivered to the user: refer to them, do not recreate them.",
         persona(agent)
     );
     with_client_instructions(system, instructions)

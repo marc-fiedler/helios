@@ -157,9 +157,14 @@ surface `/v1`, admin surface `/api/v1`) ← `crates/helios-server` (the `helios`
 | 2026-12-05 | Memory is one Singularity dialog per answered turn loop (`<chat>/<seq>`), chained with `previous`, grouped by the plan's new `topics` (per user), with request and answer pictures sent as bytes; `memory_turns` records what was uploaded. Replaces re-sending the whole transcript | the user wants only full request/response loops, linked by order and topic, with pictures through Singularity's image pipeline; topics come from the planning call, so no extra model call |
 | 2026-12-05 | Web picture addresses in messages are not downloaded for memory | a model or client chooses the URL; fetching it from the server would be SSRF |
 | 2026-12-05 | No tokens/s below a 250 ms generation window (and a migration clears old ones) | answers delivered in one burst measured 143 000 tok/s and dominated the averages |
+| 2026-12-05 | Models are designated with purposes (text/image/audio/video) and complexity levels (low/medium/high); the plan classifies every agent (`solver_purpose`, `solver_complexity`) and only a model designated for exactly both may serve it, else `no_suitable_model`. New and existing models default to text at all levels. Refines the 2026-12-05 "no worker model" rule | the user wants work routed by kind and difficulty, never to a lower or higher level; the default keeps existing setups working |
+| 2026-12-05 | Pictures, video and audio from model responses and MCP tool results reach chat clients as `delta.images` / `videos` / `audios` (`message.…`) with `data:` URLs. Web addresses in those media fields are downloaded by Helios: public `https` only, pinned DNS, no redirects, size-capped. Narrows the memory rule \"web picture addresses are not downloaded\", which still holds for message text and memory | the user wants media from any model and provider rendered in Horizon, which only talks to Helios |
+| 2026-12-05 | Hugging Face HTTP 503 is retried 5 times, waiting 10 s longer each time (10–50 s), and reported only if the last retry fails | a 503 usually means the endpoint is being woken up; other providers keep the single quick retry |
 
 ## Open items
 
+- Media is not stored: an answer delivered later (client gone) and the Chats pages have the text only. Generation APIs outside chat completions (images/speech/video endpoints, Gemini native) are not called.
+- Image, audio and video purposes only select a model: providers are still called as chat models and return text. Producing and returning media needs provider and API work.
 - Confirm the provisional palette (`docs/DESIGN_GUIDELINE.md`).
 - **Secrets and trust:** anyone who can publish an internal or public MCP Tool in Gravity can have a
   `${Nebula…}` secret sent to a server of their choice. Decide on an allowlist before relying on it

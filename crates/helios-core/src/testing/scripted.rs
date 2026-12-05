@@ -7,6 +7,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
+use crate::media::Media;
+
 use crate::providers::{
     ChatCall, ChatEvent, ChatStream, DiscoveredModel, FinishReason, LlmProvider, ProviderError, ProviderFactory,
     ProviderKind, ProviderKindDescriptor, ProviderSettings, TokenUsage, ToolCallRequest, descriptor,
@@ -18,6 +20,7 @@ pub struct Script {
     pub delay: Duration,
     pub text: Vec<String>,
     pub tool_calls: Vec<ToolCallRequest>,
+    pub media: Vec<Media>,
     pub usage: TokenUsage,
     pub error: Option<ProviderError>,
     /// Never finish (until cancelled).
@@ -47,6 +50,7 @@ pub fn simple_plan() -> serde_json::Value {
         "complexity": "SIMPLE", "confidence": "high", "reasoning": "One agent is enough.",
         "discovered_tools": [], "agent_count": 1,
         "agents": [{"step": 1, "role": "assistant", "wait_for_agent": [], "blocks_task_completion": true,
+                    "solver_purpose": "text", "solver_complexity": "low",
                     "system_prompt": "Answer the user.", "allowed_tools": []}]
     })
 }
@@ -58,6 +62,7 @@ pub fn complex_plan(agents: &[(u32, &[u32], bool)]) -> serde_json::Value {
         "discovered_tools": [], "agent_count": agents.len(),
         "agents": agents.iter().map(|(step, waits, blocks)| serde_json::json!({
             "step": step, "role": format!("agent-{step}"), "wait_for_agent": waits,
+            "solver_purpose": "text", "solver_complexity": "medium",
             "blocks_task_completion": blocks, "system_prompt": format!("TASK-{step}"), "allowed_tools": []
         })).collect::<Vec<_>>()
     })
@@ -127,6 +132,9 @@ impl LlmProvider for ScriptedProvider {
             if script.hang {
                 cancel.cancelled().await;
                 Err(ProviderError::cancelled())?;
+            }
+            for media in script.media {
+                yield ChatEvent::Media(media);
             }
             let finish_reason =
                 if script.tool_calls.is_empty() { FinishReason::Stop } else { FinishReason::ToolCalls };

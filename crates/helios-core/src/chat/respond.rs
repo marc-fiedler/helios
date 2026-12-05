@@ -11,6 +11,7 @@ use super::request::WaitMode;
 use super::types::*;
 use crate::Helios;
 use crate::error::{Error, Result};
+use crate::media::{Media, MediaKind};
 use crate::providers::ToolCallRequest;
 use crate::runs::RunEvent;
 use crate::runs::events::RunSummary;
@@ -35,6 +36,7 @@ impl Helios {
             while let Some(event) = events.next().await {
                 match event {
                     RunEvent::Delta(text) => yield Ok(chunks.content(text)),
+                    RunEvent::Media(media) => yield Ok(chunks.media(&media)),
                     RunEvent::ToolCalls(calls) => yield Ok(chunks.tool_calls(&calls)),
                     RunEvent::Finished(summary) => {
                         yield Ok(chunks.finish(summary.finish_reason.as_str()));
@@ -59,6 +61,7 @@ impl Helios {
         let mut events = start.events();
         let mut text = String::new();
         let mut tool_calls: Vec<ToolCallRequest> = Vec::new();
+        let mut media: Vec<Arc<Media>> = Vec::new();
         let mut acknowledged: Option<RunSummary> = None;
         loop {
             let next = match &acknowledged {
@@ -67,23 +70,24 @@ impl Helios {
                     Ok(next) => next,
                     Err(_) => {
                         let text = format!("{}{STILL_WORKING}", text.trim_end());
-                        return Ok(completion_of(&start, text, Vec::new(), ack.clone()));
+                        return Ok(completion_of(&start, text, &media, Vec::new(), ack.clone()));
                     }
                 },
             };
             match next {
                 Some(RunEvent::Delta(delta)) => text.push_str(&delta),
+                Some(RunEvent::Media(file)) => media.push(file),
                 Some(RunEvent::ToolCalls(calls)) => tool_calls = calls,
                 Some(RunEvent::Failed(error)) => return Err(error),
                 Some(RunEvent::Acknowledged(summary)) => {
                     if start.request.wait == WaitMode::Async {
-                        return Ok(completion_of(&start, text, Vec::new(), summary));
+                        return Ok(completion_of(&start, text, &media, Vec::new(), summary));
                     }
                     acknowledged = Some(summary);
                 }
                 Some(RunEvent::Finished(summary)) => {
                     self.mark_delivered(start.chat_id, start.run_id).await;
-                    return Ok(completion_of(&start, text, tool_calls, summary));
+                    return Ok(completion_of(&start, text, &media, tool_calls, summary));
                 }
                 None => return Err(Error::Internal("the run ended without a result".into())),
             }
@@ -96,6 +100,7 @@ const STILL_WORKING: &str = "\n\n_The task is still running. Ask me for its stat
 pub(crate) fn completion_of(
     start: &ChatStart,
     text: String,
+    media: &[Arc<Media>],
     tool_calls: Vec<ToolCallRequest>,
     summary: RunSummary,
 ) -> ChatCompletion {
@@ -107,7 +112,14 @@ pub(crate) fn completion_of(
         model: start.model.clone(),
         choices: vec![Choice {
             index: 0,
-            message: ResponseMessage { role: "assistant", content, tool_calls },
+            message: ResponseMessage {
+                role: "assistant",
+                content,
+                images: media_parts(media, MediaKind::Image),
+                videos: media_parts(media, MediaKind::Video),
+                audios: media_parts(media, MediaKind::Audio),
+                tool_calls,
+            },
             finish_reason: summary.finish_reason.as_str(),
         }],
         usage: summary.usage.total().into(),

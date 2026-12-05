@@ -44,6 +44,7 @@ async fn accept(run: &RunContext, plan: &Plan) -> Result<Vec<uuid::Uuid>> {
             "agents": plan.agents.iter().map(|a| json!({
                 "step": a.step, "role": a.role, "wait_for_agent": a.wait_for_agent,
                 "tools": a.allowed_tools, "uncensored": a.requires_uncensored,
+                "solver_purpose": a.solver_purpose, "solver_complexity": a.solver_complexity,
             })).collect::<Vec<_>>(),
         }),
     );
@@ -85,8 +86,8 @@ async fn orchestrate(run: &RunContext, deadline: Instant) -> Result<Outcome> {
     let agent_ids = accept(run, &plan).await?;
     run.handle.plan_agents(plan.agents.iter().map(|a| (a.step, a.role.clone())));
     // Fail before any agent starts, not halfway through a schedule.
-    if plan.agents.iter().any(|a| a.requires_uncensored) {
-        run.candidates(true).await?;
+    for agent in &plan.agents {
+        run.candidates(agent).await?;
     }
     match plan.complexity {
         Complexity::Simple => {

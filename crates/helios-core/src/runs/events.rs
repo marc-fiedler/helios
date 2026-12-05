@@ -9,18 +9,30 @@ use tokio::sync::watch;
 
 use super::{RunStatus, UsageBreakdown};
 use crate::error::Error;
+use crate::media::{self, Media};
 use crate::providers::{FinishReason, ToolCallRequest};
 
 #[derive(Debug, Clone)]
 pub enum RunEvent {
     /// Text of the user-facing answer.
     Delta(String),
+    /// A file of the answer, embedded as a `data:` URL.
+    Media(Arc<Media>),
     /// A COMPLEX run told the user it is working; the answer so far is the acknowledgement.
     Acknowledged(RunSummary),
     /// Client-side tools the answer asks for.
     ToolCalls(Vec<ToolCallRequest>),
     Finished(RunSummary),
     Failed(Error),
+}
+
+/// What became of a file handed to the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    Added,
+    Repeated,
+    /// The run already delivered [`media::MAX_PER_RUN`] files.
+    Full,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +78,29 @@ impl EventLog {
             events.len()
         };
         self.length.send_replace(length);
+    }
+
+    /// Append a file unless the run already has it, or too many.
+    pub fn push_media(&self, media: Media) -> Delivery {
+        let delivered = self.delivered_media();
+        if delivered.iter().any(|m| **m == media) {
+            return Delivery::Repeated;
+        }
+        if delivered.len() >= media::MAX_PER_RUN {
+            return Delivery::Full;
+        }
+        self.push(RunEvent::Media(Arc::new(media)));
+        Delivery::Added
+    }
+
+    pub fn delivered_media(&self) -> Vec<Arc<Media>> {
+        self.events()
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::Media(media) => Some(media.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Text of the answer so far.

@@ -30,6 +30,8 @@ pub struct ModelRow {
     pub censored: bool,
     pub enabled: bool,
     pub context_window: Option<i32>,
+    pub purposes: Vec<String>,
+    pub complexities: Vec<String>,
 }
 
 macro_rules! provider_sql {
@@ -44,7 +46,8 @@ macro_rules! provider_sql {
 macro_rules! model_sql {
     ($tail:literal) => {
         concat!(
-            "SELECT id, provider_id, model_id, display_name, censored, enabled, context_window FROM provider_models ",
+            "SELECT id, provider_id, model_id, display_name, censored, enabled, context_window, purposes, complexities ",
+            "FROM provider_models ",
             $tail
         )
     };
@@ -110,8 +113,8 @@ impl Store {
 
     pub async fn insert_model(&self, row: &ModelRow) -> Result<()> {
         sqlx::query(
-            "INSERT INTO provider_models (id, provider_id, model_id, display_name, censored, enabled, context_window) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            "INSERT INTO provider_models (id, provider_id, model_id, display_name, censored, enabled, context_window, \
+             purposes, complexities) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
         .bind(row.id)
         .bind(row.provider_id)
@@ -120,6 +123,8 @@ impl Store {
         .bind(row.censored)
         .bind(row.enabled)
         .bind(row.context_window)
+        .bind(&row.purposes)
+        .bind(&row.complexities)
         .execute(self.pool())
         .await?;
         Ok(())
@@ -128,13 +133,15 @@ impl Store {
     pub async fn update_model(&self, row: &ModelRow) -> Result<()> {
         sqlx::query(
             "UPDATE provider_models SET display_name = $2, censored = $3, enabled = $4, context_window = $5, \
-             updated_at = now() WHERE id = $1",
+             purposes = $6, complexities = $7, updated_at = now() WHERE id = $1",
         )
         .bind(row.id)
         .bind(&row.display_name)
         .bind(row.censored)
         .bind(row.enabled)
         .bind(row.context_window)
+        .bind(&row.purposes)
+        .bind(&row.complexities)
         .execute(self.pool())
         .await?;
         Ok(())

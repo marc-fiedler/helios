@@ -69,7 +69,8 @@ impl ToolExecutor for McpToolset {
             return ToolOutput::error(format!("there is no tool {name:?}"));
         };
         let result = server.call(function, arguments).await;
-        let mut output = ToolOutput { content: result.text, is_error: result.is_error, full: None };
+        let mut output =
+            ToolOutput { content: result.text, media: result.media, is_error: result.is_error, full: None };
         if let Some((end, _)) = output.content.char_indices().nth(RESULT_LIMIT) {
             let cut = format!("{}\n… [truncated]", &output.content[..end]);
             output.full = Some(std::mem::replace(&mut output.content, cut));

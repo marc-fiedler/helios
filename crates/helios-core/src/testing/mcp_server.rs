@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{ServerCapabilities, ServerConfig};
+use rmcp::model::{Annotations, CallToolResult, ContentBlock, ImageContent, Role, ServerCapabilities, ServerConfig};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{schemars, tool, tool_handler, tool_router};
@@ -37,6 +37,13 @@ impl Incidents {
     #[tool(description = "A very large answer")]
     async fn dump(&self) -> String {
         "x".repeat(40_000)
+    }
+
+    #[tool(description = "A chart, plus a screenshot only the model should see")]
+    async fn chart(&self) -> CallToolResult {
+        let private = ImageContent::new("cHJpdmF0ZQ==", "image/png")
+            .with_annotations(Annotations::default().with_audience(vec![Role::Assistant]));
+        CallToolResult::success(vec![ContentBlock::image("Y2hhcnQ=", "image/png"), ContentBlock::Image(private)])
     }
 
     #[tool(description = "Always fails")]

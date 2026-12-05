@@ -197,7 +197,11 @@ impl RunContext {
             return Err(Error::Internal("cancelled".into()));
         }
 
-        let aggregate = aggregate(&self.request.last_user_text(), plan, &done, &facts);
+        let mut aggregate = aggregate(&self.request.last_user_text(), plan, &done, &facts);
+        let delivered: Vec<&str> = self.handle.events.delivered_media().iter().map(|m| m.kind.as_str()).collect();
+        if !delivered.is_empty() {
+            aggregate["media_shown_to_user"] = json!(delivered);
+        }
         let redacted = self.trace.redactor.value(aggregate.clone());
         self.app.store.set_run_aggregate(self.run_id(), &redacted).await?;
         let failed = completed_with_errors(plan, &done);

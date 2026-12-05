@@ -14,6 +14,7 @@ use super::registry::{ProviderKind, ProviderKindDescriptor, descriptor};
 use super::{DiscoveredModel, LlmProvider, ProviderSettings, TestReport};
 use crate::Helios;
 use crate::error::{Error, Result};
+use crate::specialisation::{self, SolverComplexity, SolverPurpose};
 use crate::store::providers::{ModelRow, ProviderRow};
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -36,6 +37,10 @@ pub struct ModelView {
     /// `false` = suspended: kept, but never used.
     pub enabled: bool,
     pub context_window: Option<i32>,
+    /// What the model generates; it only serves agents with one of these purposes.
+    pub purposes: Vec<SolverPurpose>,
+    /// The complexity levels the model is designated for; it serves no other level.
+    pub complexities: Vec<SolverComplexity>,
 }
 
 impl From<ModelRow> for ModelView {
@@ -48,6 +53,8 @@ impl From<ModelRow> for ModelView {
             censored: m.censored,
             enabled: m.enabled,
             context_window: m.context_window,
+            purposes: specialisation::parsed(&SolverPurpose::ALL, SolverPurpose::as_str, &m.purposes),
+            complexities: specialisation::parsed(&SolverComplexity::ALL, SolverComplexity::as_str, &m.complexities),
         }
     }
 }
@@ -108,6 +115,12 @@ pub struct NewModel {
     #[serde(default = "yes")]
     pub enabled: bool,
     pub context_window: Option<i32>,
+    /// At least one; omitted = text only.
+    #[serde(default = "text_only")]
+    pub purposes: Vec<SolverPurpose>,
+    /// At least one; omitted = all three levels.
+    #[serde(default = "every_level")]
+    pub complexities: Vec<SolverComplexity>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, ToSchema)]
@@ -116,10 +129,22 @@ pub struct ModelUpdate {
     pub censored: Option<bool>,
     pub enabled: Option<bool>,
     pub context_window: Option<i32>,
+    /// Replaces the purposes; at least one.
+    pub purposes: Option<Vec<SolverPurpose>>,
+    /// Replaces the complexity levels; at least one.
+    pub complexities: Option<Vec<SolverComplexity>>,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn text_only() -> Vec<SolverPurpose> {
+    vec![SolverPurpose::Text]
+}
+
+fn every_level() -> Vec<SolverComplexity> {
+    SolverComplexity::ALL.to_vec()
 }
 
 fn name_of(value: &str, what: &str, max: usize) -> Result<String> {
@@ -392,6 +417,8 @@ impl Helios {
             censored: new.censored,
             enabled: new.enabled,
             context_window: new.context_window,
+            purposes: specialisation::stored(&new.purposes, SolverPurpose::as_str, "purposes")?,
+            complexities: specialisation::stored(&new.complexities, SolverComplexity::as_str, "complexities")?,
         };
         self.store.insert_model(&row).await.map_err(|e| match e {
             Error::Conflict(_) => Error::Conflict(format!("model {:?} was already added", row.model_id)),
@@ -417,6 +444,12 @@ impl Helios {
         }
         if update.context_window.is_some() {
             row.context_window = update.context_window;
+        }
+        if let Some(purposes) = &update.purposes {
+            row.purposes = specialisation::stored(purposes, SolverPurpose::as_str, "purposes")?;
+        }
+        if let Some(complexities) = &update.complexities {
+            row.complexities = specialisation::stored(complexities, SolverComplexity::as_str, "complexities")?;
         }
         self.store.update_model(&row).await?;
         Ok(row.into())

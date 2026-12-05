@@ -38,9 +38,15 @@ impl RunContext {
         pinned: Option<Uuid>,
     ) -> Result<Outcome> {
         self.status(RunStatus::ExecutingSimple).await;
-        let (model, reason) = self.model_for(agent.requires_uncensored, self.has_client_tools(), pinned).await?;
+        let (model, reason) = self.model_for(agent, self.has_client_tools(), pinned).await?;
         let span = self.trace.span(format!("agent {} {}", agent.step, agent.role));
-        span.trace.decision("model_selected", json!({ "step": agent.step, "model": model.label(), "reason": reason }));
+        span.trace.decision(
+            "model_selected",
+            json!({
+                "step": agent.step, "model": model.label(), "reason": reason,
+                "solver_purpose": agent.solver_purpose, "solver_complexity": agent.solver_complexity,
+            }),
+        );
         let store = &self.app.store;
         store.start_run_agent(agent_id, model.model.id, &model.label()).await?;
 

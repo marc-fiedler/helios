@@ -134,6 +134,37 @@ sequenceDiagram
 - If the client disconnects, the run continues. The final answer is stored and delivered as the
   answer to the next message in that chat (§6.3).
 
+### 4.4 Pictures, video and audio
+
+Files a model produces come beside the text, always embedded as `data:` URLs:
+
+| Kind | Field of `delta` (stream) / `message` | Entry |
+|---|---|---|
+| picture | `images` | `{"type": "image_url", "image_url": {"url": "data:image/…;base64,…"}}` |
+| video | `videos` | `{"type": "video_url", "video_url": {"url": "data:video/…;base64,…"}}` |
+| audio | `audios` | `{"type": "audio_url", "audio_url": {"url": "data:audio/…;base64,…"}}` |
+
+These are Helios extensions; OpenAI SDKs ignore unknown fields. In a stream each file arrives whole
+in one chunk, once the model call that produced it has ended.
+
+**Sources.** Every worker, synthesis and control call (not the planner's), of every provider kind:
+content parts, `images`/`videos`/`audios` lists (URLs, `b64_json` or bare base64; without a stated
+type the first bytes decide), OpenAI `audio` output (streamed fragments are
+joined; headerless PCM gets a WAV header, a transcript becomes text), and results of MCP tools,
+whether Helios or a CLI ran them. A tool result annotated for the `assistant` audience only is not
+shown. Helios tells its own workers `[image delivered to the user]` instead of the base64.
+
+**Web addresses** in those fields are downloaded by Helios: `https` to public addresses only, no
+redirects, no proxy. Addresses in message *text* are left alone.
+
+**Limits.** `HELIOS_MAX_MEDIA_MB` per file (default 25), 16 files per run, duplicates once. A file
+that cannot be delivered is named in the answer's text and traced (`media.rejected`).
+
+**Not stored.** The transcript keeps the text only: an answer delivered after a disconnect (§6.3)
+or returned early (`running`) carries no files made later. Helios calls models through chat
+completions (or their CLI) only; a model that generates solely through another API (images, speech
+or video endpoints) is not reached.
+
 ## 5. Projects and chats
 
 ```mermaid
@@ -227,6 +258,7 @@ OpenAI error shape on `/v1`:
 | 429 | `rate_limited` | provider quota or credits exhausted, or the caller has `HELIOS_MAX_RUNS_PER_USER` runs working |
 | 502 | `upstream_error` / `invalid_plan` | provider/Gravity/MCP failure after retries; no valid plan after repair |
 | 503 | `not_configured` / `no_uncensored_model` | no orchestrator model saved yet, or shutting down; the plan needs an uncensored model and no unsuspended model is marked uncensored |
+| 503 | `no_suitable_model` | an agent of the plan needs a purpose or complexity level that no unsuspended model is designated for; the message names which |
 | 504 | `timeout` | run timeout |
 
 Once a stream has started the HTTP status is already 200, so an error arrives as one SSE event

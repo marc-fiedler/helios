@@ -2,7 +2,9 @@
 
 A **provider** is a configured account of a **provider kind** (e.g. "HF – team endpoint" and
 "HF – personal router" are two providers of kind `huggingface`). Each provider offers **models**;
-each model carries a **censored** flag. The orchestrator and workers only ever reference models.
+each model carries a **censored** flag, its **purposes**
+(text, image, audio, video generation) and **complexity levels** (low, medium, high), which decide
+which agents it may serve ([ORCHESTRATOR.md](ORCHESTRATOR.md) §5). The orchestrator and workers only ever reference models.
 
 ## 1. Concepts
 
@@ -92,6 +94,10 @@ themselves.
 
 - Chat via the shared `OpenAiCompatClient` (SSE streaming, `tools`, `response_format`).
 - Dedicated endpoints usually serve one model; the list then has one entry.
+- **HTTP 503 means the endpoint is waking up** (scale to zero): chat calls and the model list are
+  retried 5 times, waiting 10, 20, 30, 40 and 50 s (150 s in all), without reporting an error. Only
+  if the last retry also answers 503 does the call fail, saying so. A stop cancels the wait. The
+  billing API is not retried this way.
 
 ### 2.2 Google AI Studio (`google_ai_studio`)
 
@@ -139,6 +145,9 @@ with a read-only sandbox, the shell/exec/app/plugin features disabled (verified:
 `code_mode_host` on (MCP needs it), MCP secrets passed through environment variables, the system
 prompt as `developer_instructions`.
 
+`--output-schema` takes OpenAI's strict subset only (`providers/schema.rs` rewrites the plan schema:
+everything required, no additional properties, `anyOf` for `oneOf`, nothing next to a `$ref`).
+
 ### 2.5 CLI runner (shared)
 
 ```mermaid
@@ -165,6 +174,8 @@ flowchart LR
 | `model_id` | the provider's identifier, sent verbatim |
 | `display_name` | shown in the SPA and traces |
 | `censored` | **default `true`**; set to `false` only for models known to answer without safety refusals. Only `censored = false` models can serve `requires_uncensored` agents |
+| `purposes` | any of `text`, `image`, `audio`, `video`; at least one, default `text`. The model serves only agents with such a `solver_purpose` |
+| `complexities` | any of `low`, `medium`, `high`; at least one, default all three. The model serves only agents of exactly such a `solver_complexity` |
 | `enabled` | `false` = suspended (pause button on the provider page): kept, but never used. The orchestrator model cannot be suspended |
 
 Model discovery (`POST /api/v1/providers/{id}/models/discover`) returns the provider's list; the
@@ -192,7 +203,7 @@ with `model/list` on `codex app-server` (hidden models left out).
 | `POST` | `/api/v1/providers/{id}/test` | credentials + reachability check, returns latency and CLI version |
 | `POST` | `/api/v1/providers/{id}/models/discover` | models offered by the provider |
 | `GET` / `POST` | `/api/v1/providers/{id}/models` | list / add models |
-| `PUT` / `DELETE` | `/api/v1/providers/{id}/models/{model_id}` | edit (incl. `censored`) / remove |
+| `PUT` / `DELETE` | `/api/v1/providers/{id}/models/{model_id}` | edit (incl. `censored`, `purposes`, `complexities`) / remove |
 | `GET` | `/api/v1/providers/{id}/stats` | §6 |
 | `GET` | `/api/v1/providers/stats` | §6 for all providers (Providers page cards) |
 

@@ -23,6 +23,7 @@ mod providers {
     use helios_core::Error;
     use helios_core::providers::ProviderKind;
     use helios_core::providers::admin::{ModelUpdate, NewModel, NewProvider, ProviderUpdate};
+    use helios_core::specialisation::{SolverComplexity, SolverPurpose};
 
     use super::common;
 
@@ -37,7 +38,15 @@ mod providers {
     }
 
     fn model(id: &str) -> NewModel {
-        NewModel { model_id: id.into(), display_name: None, censored: true, enabled: true, context_window: None }
+        NewModel {
+            model_id: id.into(),
+            display_name: None,
+            censored: true,
+            enabled: true,
+            context_window: None,
+            purposes: vec![SolverPurpose::Text],
+            complexities: SolverComplexity::ALL.to_vec(),
+        }
     }
 
     #[tokio::test]
@@ -89,6 +98,21 @@ mod providers {
             .await
             .unwrap();
         assert!(!m.censored);
+
+        // Specialisations are stored in canonical order, replaced as a whole and never empty.
+        let update = ModelUpdate {
+            purposes: Some(vec![SolverPurpose::Video, SolverPurpose::Image, SolverPurpose::Video]),
+            complexities: Some(vec![SolverComplexity::High]),
+            ..Default::default()
+        };
+        let m = app.update_model(created.id, m.id, update).await.unwrap();
+        assert_eq!(m.purposes, [SolverPurpose::Image, SolverPurpose::Video]);
+        let listed = app.list_models(created.id).await.unwrap().remove(0);
+        assert_eq!((listed.purposes, listed.complexities), (m.purposes.clone(), vec![SolverComplexity::High]));
+        let empty = ModelUpdate { purposes: Some(Vec::new()), ..Default::default() };
+        assert!(matches!(app.update_model(created.id, m.id, empty).await, Err(Error::InvalidInput(_))));
+        let none = NewModel { complexities: Vec::new(), ..model("other") };
+        assert!(matches!(app.add_model(created.id, none).await, Err(Error::InvalidInput(_))));
         app.delete_provider(created.id).await.unwrap();
         assert!(app.list_providers().await.unwrap().is_empty());
         drop(app);

@@ -82,6 +82,8 @@ pub struct Config {
     pub plan_repair_attempts: u32,
     pub max_tool_rounds: u32,
     pub keepalive: Duration,
+    /// The largest picture, video or audio file handed to a client.
+    pub max_media_bytes: usize,
     pub mcp_allow_stdio: bool,
     pub cli_workdir: PathBuf,
     pub trace_content: TraceContent,
@@ -144,6 +146,7 @@ impl Config {
             max_runs_per_user: env.positive("HELIOS_MAX_RUNS_PER_USER", 3)? as usize,
             plan_repair_attempts: env.parse("HELIOS_PLAN_REPAIR_ATTEMPTS", 1)?,
             max_tool_rounds: env.positive("HELIOS_MAX_TOOL_ROUNDS", 12)?,
+            max_media_bytes: env.positive("HELIOS_MAX_MEDIA_MB", 25)? as usize * 1024 * 1024,
             keepalive: env.positive_secs("HELIOS_KEEPALIVE_SECS", 15)?,
             mcp_allow_stdio: env.flag("HELIOS_MCP_ALLOW_STDIO", false)?,
             cli_workdir: lookup("HELIOS_CLI_WORKDIR")

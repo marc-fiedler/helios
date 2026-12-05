@@ -2,9 +2,11 @@
 
 use std::sync::{Arc, Mutex};
 
+use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::events::{Delivery, RunEvent};
 use super::manager::RunHandle;
 use super::{RunStatus, UsageBreakdown};
 use crate::Helios;
@@ -12,9 +14,10 @@ use crate::auth::Caller;
 use crate::chat::request::NormalizedRequest;
 use crate::gravity::Agent;
 use crate::mcp::pool::McpPool;
+use crate::media::{self, Media};
 use crate::orchestrator::settings::{ResolvedModel, RunSettings};
 use crate::providers::metered::{self, CallContext, Completion};
-use crate::providers::{ChatCall, ChatStream, ProviderError};
+use crate::providers::{ChatCall, ChatStream, ProviderError, Purpose};
 use crate::store::chats::{ChatRow, ProjectRow};
 use crate::trace::RunTrace;
 
@@ -94,6 +97,29 @@ impl RunContext {
         }
     }
 
+    /// Hand a file to the client, embedded. One that cannot be delivered is said so in the answer
+    /// rather than silently dropped.
+    pub async fn show(&self, media: &Media, trace: &RunTrace) {
+        let events = &self.handle.events;
+        let kind = media.kind.as_str();
+        match media::embed(media, self.app.config.max_media_bytes).await {
+            Ok(file) => {
+                let bytes = file.url.len();
+                match events.push_media(file) {
+                    Delivery::Added => trace.event("media.forwarded", json!({ "kind": kind, "encoded_bytes": bytes })),
+                    Delivery::Repeated => {}
+                    Delivery::Full => {
+                        trace.event("media.rejected", json!({ "kind": kind, "reason": "too many files in this run" }))
+                    }
+                }
+            }
+            Err(reason) => {
+                trace.event("media.rejected", json!({ "kind": kind, "reason": reason }));
+                events.push(RunEvent::Delta(format!("\n\n_A generated {kind} could not be delivered: {reason}._")));
+            }
+        }
+    }
+
     /// Start a metered, traced call on `model`; returns the id of its `llm_calls` row.
     pub async fn start_call(
         &self,
@@ -134,6 +160,12 @@ impl RunContext {
         let (id, stream) = self.start_call(model, call, run_agent_id, cancel, trace).await?;
         let completion = metered::collect(stream, on_text).await?;
         self.usage.lock().unwrap_or_else(|e| e.into_inner()).add(purpose, completion.usage);
+        // The planner's answer is for Helios; everything else may hand the user files.
+        if purpose != Purpose::Plan {
+            for media in &completion.media {
+                self.show(media, trace).await;
+            }
+        }
         Ok((id, completion))
     }
 }

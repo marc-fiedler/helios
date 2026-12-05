@@ -15,6 +15,7 @@ use super::registry::{ProviderKind, ProviderKindDescriptor, descriptor};
 use super::types::*;
 use super::{LlmProvider, ProviderSettings};
 use crate::mcp::spec::{McpServerSpec, Transport};
+use crate::media::Media;
 
 pub struct ClaudeCode {
     binary: String,
@@ -272,6 +273,8 @@ impl LineParser for Parser {
                 for block in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
                     let id = block.get("tool_use_id").and_then(Value::as_str).unwrap_or_default();
                     if let Some((name, arguments)) = self.tools.remove(id) {
+                        let parts = block["content"].as_array().into_iter().flatten();
+                        events.extend(parts.filter_map(Media::for_user).map(ChatEvent::Media));
                         events.push(ChatEvent::ExternalTool {
                             name: name.trim_start_matches("mcp__").to_string(),
                             arguments,

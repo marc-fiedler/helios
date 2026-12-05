@@ -5,6 +5,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue';
 import { toast } from 'vue-sonner';
+import SpecialisationPicker from '@/components/SpecialisationPicker.vue';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -13,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { api } from '@/lib/api';
+import { defaultSpecialisation, isComplete } from '@/lib/specialisations';
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -22,7 +24,14 @@ const props = defineProps({
 });
 const emit = defineEmits(['update:open', 'saved']);
 
-const form = reactive({ model_id: '', display_name: '', censored: true, enabled: true, context_window: '' });
+const form = reactive({
+  model_id: '',
+  display_name: '',
+  censored: true,
+  enabled: true,
+  context_window: '',
+  ...defaultSpecialisation(),
+});
 const saving = ref(false);
 
 // Longer lists are unusable as a dropdown: those are typed, with suggestions.
@@ -69,6 +78,7 @@ watch(
       censored: m?.censored ?? true,
       enabled: m?.enabled ?? true,
       context_window: m?.context_window ?? '',
+      ...(m ? { purposes: [...m.purposes], complexities: [...m.complexities] } : defaultSpecialisation()),
     });
     choice.value = '';
     if (!m) discover();
@@ -87,6 +97,8 @@ async function save() {
       censored: form.censored,
       enabled: form.enabled,
       context_window: form.context_window ? Number(form.context_window) : null,
+      purposes: form.purposes,
+      complexities: form.complexities,
     };
     if (props.model) await api.updateModel(props.providerId, props.model.id, body);
     else await api.addModel(props.providerId, { model_id: form.model_id, ...body });
@@ -139,11 +151,12 @@ async function save() {
           <Label for="m-ctx">Context window (tokens)</Label>
           <Input id="m-ctx" v-model="form.context_window" type="number" min="1" placeholder="e.g. 128000" />
         </div>
+        <SpecialisationPicker v-model:purposes="form.purposes" v-model:complexities="form.complexities" />
         <label class="flex items-center gap-2 text-sm"><Switch v-model="form.censored" /> Censored (applies safety refusals)</label>
         <label class="flex items-center gap-2 text-sm"><Switch v-model="form.enabled" /> Active (off = suspended)</label>
         <DialogFooter>
           <Button type="button" variant="outline" @click="emit('update:open', false)">Cancel</Button>
-          <Button type="submit" :disabled="saving || (!model && loading)">Save</Button>
+          <Button type="submit" :disabled="saving || (!model && loading) || !isComplete(form)">Save</Button>
         </DialogFooter>
       </form>
     </DialogContent>

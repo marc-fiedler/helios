@@ -1,4 +1,5 @@
-//! OpenAI's "strict" structured output needs every property required and no additional ones.
+//! OpenAI's "strict" structured output needs every property required and no additional ones, and
+//! refuses keywords next to a `$ref`.
 
 use serde_json::{Value, json};
 
@@ -22,6 +23,10 @@ pub fn strict(schema: Value) -> Value {
             if let Some(options) = map.remove("oneOf") {
                 map.insert("anyOf".into(), options);
             }
+            // A documented field of a named type comes out as `$ref` plus `description`.
+            if map.contains_key("$ref") {
+                map.retain(|key, _| key == "$ref" || key == "$defs");
+            }
             Value::Object(map)
         }
         Value::Array(items) => Value::Array(items.into_iter().map(strict).collect()),
@@ -32,6 +37,27 @@ pub fn strict(schema: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Codex refuses the whole call otherwise ("$ref cannot have sibling keyword").
+    #[test]
+    fn the_plan_schema_has_nothing_next_to_a_ref() {
+        fn check(value: &Value) {
+            match value {
+                Value::Object(map) => {
+                    assert!(!map.contains_key("$ref") || map.len() == 1, "{map:?}");
+                    map.values().for_each(check);
+                }
+                Value::Array(items) => items.iter().for_each(check),
+                _ => {}
+            }
+        }
+        let schema = strict(crate::orchestrator::plan::json_schema());
+        assert_eq!(
+            schema.pointer("/$defs/PlanAgent/properties/solver_complexity"),
+            Some(&json!({"$ref": "#/$defs/SolverComplexity"}))
+        );
+        check(&schema);
+    }
 
     #[test]
     fn every_object_becomes_closed_and_fully_required() {

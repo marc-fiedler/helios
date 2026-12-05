@@ -103,6 +103,8 @@ The brief's shape, with names made consistent (see the decision log in `CLAUDE.m
       "step": 1,
       "role": "researcher",
       "wait_for_agent": [],
+      "solver_purpose": "text",
+      "solver_complexity": "medium",
       "requires_uncensored": false,
       "blocks_task_completion": false,
       "system_prompt": "Collect all Q3 incident tickets … Output a JSON list of {id, date, impact}.",
@@ -112,6 +114,8 @@ The brief's shape, with names made consistent (see the decision log in `CLAUDE.m
       "step": 2,
       "role": "verifier_and_synthesizer",
       "wait_for_agent": [1],
+      "solver_purpose": "text",
+      "solver_complexity": "high",
       "requires_uncensored": false,
       "blocks_task_completion": true,
       "system_prompt": "Validate step 1's list, then write the summary deliverable.",
@@ -132,6 +136,8 @@ The brief's shape, with names made consistent (see the decision log in `CLAUDE.m
 | `agents[].step` | integer | unique, 1..n |
 | `agents[].role` | string | short slug, shown in traces |
 | `agents[].wait_for_agent` | integer[] | aliases accepted: `depends_on`, `waits_for_agents` |
+| `agents[].solver_purpose` | `"text"` \| `"image"` \| `"audio"` \| `"video"` | required; what the agent generates. Model selection §5 |
+| `agents[].solver_complexity` | `"low"` \| `"medium"` \| `"high"` | required; how demanding the agent's task is (not the plan's `complexity`). Model selection §5 |
 | `agents[].requires_uncensored` | bool | only models marked uncensored are candidates |
 | `agents[].blocks_task_completion` | bool | default `false`; ≥ 1 agent must be `true` |
 | `agents[].system_prompt` | string | non-empty, ≤ 20 000 chars |
@@ -157,8 +163,8 @@ flowchart TD
     r6 -- no --> err
     r6 -- yes --> r7{"≥ 1 blocks_task_completion<br/>SIMPLE ⇒ 1 agent"}
     r7 -- no --> err
-    r7 -- yes --> r8{"requires_uncensored ⇒<br/>an uncensored model is available (§5)"}
-    r8 -- no --> fail["fail run:<br/>no_uncensored_model"]
+    r7 -- yes --> r8{"every agent has an<br/>available model (§5)"}
+    r8 -- no --> fail["fail run: no_suitable_model,<br/>no_uncensored_model or rate_limited"]
     r8 -- yes --> ok["plan accepted"]
     err["collect ALL errors"] --> rep{"repairs left?"}
     rep -- yes --> again["re-ask with the error list<br/>(same conversation)"] --> raw
@@ -178,33 +184,49 @@ response schema together with tools (HTTP 400), the call is repeated without the
 
 ## 5. Model selection per agent
 
-Nobody configures a worker model. Every model of every provider is a candidate while it is
-**available**: the provider is enabled, the model is not suspended (`enabled = false`), and the
-provider has credits or usage left. "Used up" is decided per provider from its latest quota
-snapshot: a usage window at 100 % that has not reset, or a **prepaid** credit balance of 0.
-An unknown quota counts as available.
+Nobody configures a worker model. The operator designates every model with one or more **purposes**
+(`text`, `image`, `audio`, `video`) and one or more **complexity levels** (`low`, `medium`, `high`);
+the planner classifies every agent with exactly one of each. A model is a candidate for an agent
+while it is designated for both **and** available: the provider is enabled, the model is not
+suspended (`enabled = false`), and the provider has credits or usage left. "Used up" is decided per
+provider from its latest quota snapshot: a usage window at 100 % that has not reset, or a
+**prepaid** credit balance of 0. An unknown quota counts as available.
+
+Nothing stands in: not another purpose, and not a lower or higher complexity level. New models
+default to `text` at all three levels, as do models added before this existed.
+
+The purpose selects the model, not the transport: every provider kind is still called as a chat
+model and returns text, so Helios itself does not yet receive generated pictures, audio or video.
 
 ```mermaid
 flowchart TD
     pool["models of enabled providers,<br/>not suspended"] --> u{"requires_uncensored?"}
     u -- yes --> only["keep censored = false"]
-    u -- no --> q
-    only --> q{"provider has credits<br/>or usage left?"}
-    q -- "none left" --> f["fail agent: rate_limited"]
+    u -- no --> p
+    only --> p{"designated for<br/>solver_purpose?"}
+    p -- "none" --> e1["fail: no_suitable_model"]
+    p --> c{"designated for exactly<br/>solver_complexity?"}
+    c -- "none" --> e1
+    c --> q{"provider has credits<br/>or usage left?"}
+    q -- "none left" --> f["fail: rate_limited"]
     q --> tools{"client offers functions?"}
     tools -- yes --> prefer["prefer providers with<br/>function calling"]
     tools -- no --> turn
     prefer --> turn["least recently used model;<br/>tie: orchestrator model first"]
 ```
 
+- Every agent of an accepted plan is checked **before** the first one starts; one agent without a
+  candidate fails the run (HTTP 503). The message names the agent, what it needs and, for a missing
+  level, the levels that do exist.
 - No uncensored model at all → `no_uncensored_model`. A censored model never stands in.
 - The turn order lives in the process, so a restart begins with the orchestrator model again.
 - An agent that waits for client tool results resumes on the same model while it is available.
 - A failing call is not retried on another model: suspend a model whose endpoint is down.
-- Planning, acknowledgement, synthesis and control turns always use the orchestrator model.
+- Planning, acknowledgement, synthesis and control turns always use the orchestrator model,
+  whatever it is designated for.
 
 Every choice is a `decision.model_selected` trace event with the reason (`uncensored`, `rotation`,
-`resumed`).
+`resumed`) and the agent's `solver_purpose` and `solver_complexity`.
 
 ## 6. Execution
 

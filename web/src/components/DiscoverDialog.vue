@@ -3,6 +3,7 @@
 import { computed, ref, watch } from 'vue';
 import { PhMagnifyingGlass, PhX } from '@phosphor-icons/vue';
 import { toast } from 'vue-sonner';
+import SpecialisationPicker from '@/components/SpecialisationPicker.vue';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -10,6 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { api } from '@/lib/api';
+import { defaultSpecialisation, isComplete } from '@/lib/specialisations';
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -33,7 +35,7 @@ watch(
     query.value = '';
     try {
       const found = await api.discoverModels(props.providerId);
-      rows.value = found.map((m) => ({ ...m, selected: false, censored: true }));
+      rows.value = found.map((m) => ({ ...m, selected: false, censored: true, ...defaultSpecialisation() }));
     } catch (e) {
       toast.error(e.message);
       emit('update:open', false);
@@ -50,6 +52,8 @@ async function save() {
         display_name: row.display_name,
         censored: row.censored,
         context_window: row.context_window,
+        purposes: row.purposes,
+        complexities: row.complexities,
       });
     }
     toast.success(`${selected.value.length} model(s) added`);
@@ -80,18 +84,21 @@ async function save() {
       <div class="max-h-80 overflow-y-auto">
         <div v-if="rows === null" class="space-y-2"><Skeleton v-for="i in 4" :key="i" class="h-10 rounded-xl" /></div>
         <p v-else-if="!visible.length" class="p-6 text-center text-sm text-muted-foreground">No models match.</p>
-        <div v-for="row in visible" :key="row.model_id" class="flex items-center gap-3 border-b py-2 last:border-b-0">
-          <Checkbox v-model="row.selected" :disabled="row.added" :aria-label="`Add ${row.model_id}`" />
-          <div class="min-w-0 flex-1">
-            <p class="truncate font-mono text-xs">{{ row.model_id }}</p>
-            <p v-if="row.added" class="text-xs text-muted-foreground">already added</p>
+        <div v-for="row in visible" :key="row.model_id" class="border-b py-2 last:border-b-0">
+          <div class="flex items-center gap-3">
+            <Checkbox v-model="row.selected" :disabled="row.added" :aria-label="`Add ${row.model_id}`" />
+            <div class="min-w-0 flex-1">
+              <p class="truncate font-mono text-xs">{{ row.model_id }}</p>
+              <p v-if="row.added" class="text-xs text-muted-foreground">already added</p>
+            </div>
+            <label v-if="row.selected" class="flex items-center gap-2 text-xs"><Switch v-model="row.censored" /> censored</label>
           </div>
-          <label v-if="row.selected" class="flex items-center gap-2 text-xs"><Switch v-model="row.censored" /> censored</label>
+          <SpecialisationPicker v-if="row.selected" v-model:purposes="row.purposes" v-model:complexities="row.complexities" class="mt-2 pl-7" />
         </div>
       </div>
       <DialogFooter>
         <Button variant="outline" @click="emit('update:open', false)">Cancel</Button>
-        <Button :disabled="saving || !selected.length" @click="save">Add {{ selected.length || '' }}</Button>
+        <Button :disabled="saving || !selected.length || !selected.every(isComplete)" @click="save">Add {{ selected.length || '' }}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

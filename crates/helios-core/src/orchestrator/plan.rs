@@ -9,6 +9,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::specialisation::{SolverComplexity, SolverPurpose};
+
 const MAX_REASONING: usize = 600;
 const MAX_TOPICS: usize = 3;
 const MAX_TOPIC_CHARS: usize = 60;
@@ -57,6 +59,10 @@ pub struct PlanAgent {
     /// Steps whose output this agent needs.
     #[serde(default, alias = "depends_on", alias = "waits_for_agents")]
     pub wait_for_agent: Vec<u32>,
+    /// What this agent generates. Only a model designated for it may serve the agent.
+    pub solver_purpose: SolverPurpose,
+    /// How demanding this agent's task is. Only a model designated for exactly this level may serve it.
+    pub solver_complexity: SolverComplexity,
     #[serde(default)]
     pub requires_uncensored: bool,
     /// At least one agent must be true.
@@ -279,6 +285,7 @@ mod tests {
 
     fn agent(step: u32, waits: &[u32]) -> Value {
         json!({"step": step, "role": "r", "wait_for_agent": waits, "system_prompt": "p",
+               "solver_purpose": "text", "solver_complexity": "low",
                "blocks_task_completion": true, "allowed_tools": []})
     }
 
@@ -342,6 +349,18 @@ mod tests {
         }
         let too_many = plan("COMPLEX", (1..=4).map(|s| agent(s, &[])).collect());
         assert!(check(&too_many)[0].contains("1 to 3"));
+    }
+
+    #[test]
+    fn every_agent_must_be_classified() {
+        for field in ["solver_purpose", "solver_complexity"] {
+            let mut value = plan("SIMPLE", vec![agent(1, &[])]);
+            value["agents"][0].as_object_mut().unwrap().remove(field);
+            let error = parse(&value.to_string()).unwrap_err().remove(0);
+            assert!(error.contains(field), "{error}");
+            value["agents"][0][field] = json!("extreme");
+            assert!(parse(&value.to_string()).is_err(), "{field}");
+        }
     }
 
     #[test]

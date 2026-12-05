@@ -31,6 +31,8 @@ def agent(step, role, waits, blocks):
         "step": step,
         "role": role,
         "wait_for_agent": waits,
+        "solver_purpose": "text",
+        "solver_complexity": "low",
         "requires_uncensored": False,
         "blocks_task_completion": blocks,
         "system_prompt": f"You are the {role}. Do your part of the task.",
@@ -88,6 +90,16 @@ def reply(body):
     return f"Mock answer to: {last_user[:200]}", []
 
 
+def media(body):
+    """A picture beside the answer of a worker asked for one."""
+    messages = body.get("messages", [])
+    system = " ".join(text_of(m) for m in messages if m.get("role") == "system")
+    users = [text_of(m) for m in messages if m.get("role") == "user"]
+    if "HELIOS PLANNING PROTOCOL" in system or not users or "draw" not in users[-1].lower():
+        return {}
+    return {"images": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -119,7 +131,7 @@ class Handler(BaseHTTPRequestHandler):
         usage = {"prompt_tokens": 11, "completion_tokens": max(1, len(text) // 4)}
         finish = "tool_calls" if tool_calls else "stop"
         if not body.get("stream"):
-            message = {"role": "assistant", "content": text}
+            message = {"role": "assistant", "content": text, **media(body)}
             if tool_calls:
                 message["tool_calls"] = tool_calls
             return self.send_json(200, {"choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": usage})
@@ -134,6 +146,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             for start in range(0, len(text), 12):
                 emit({"choices": [{"index": 0, "delta": {"content": text[start:start + 12]}}]})
+            if media(body):
+                emit({"choices": [{"index": 0, "delta": media(body)}]})
             if tool_calls:
                 emit({"choices": [{"index": 0, "delta": {"tool_calls": tool_calls}}]})
             emit({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})

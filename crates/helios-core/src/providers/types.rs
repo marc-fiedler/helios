@@ -9,6 +9,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::mcp::spec::McpServerSpec;
+use crate::media::Media;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -277,6 +278,8 @@ impl QuotaSnapshot {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChatEvent {
     TextDelta(String),
+    /// A file the model or a tool of the provider's own loop produced.
+    Media(Media),
     /// A complete call (providers assemble streamed fragments).
     ToolCall(ToolCallRequest),
     Usage(TokenUsage),

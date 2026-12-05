@@ -7,7 +7,7 @@ document describes the whole system; the topic documents go deeper:
 |---|---|
 | [CHAT_API.md](CHAT_API.md) | The OpenAI-compatible surface: headers, request/response, streaming, client tools, errors |
 | [ORCHESTRATOR.md](ORCHESTRATOR.md) | The orchestrator loop: planning, plan schema and validation, DAG execution, status/stop, synthesis |
-| [PROVIDERS.md](PROVIDERS.md) | LLM provider abstraction, the four initial provider kinds, models, censored flag, quotas and stats |
+| [PROVIDERS.md](PROVIDERS.md) | LLM provider abstraction, the four initial provider kinds, models, censored flag, specialisations, quotas and stats |
 | [INTEGRATIONS.md](INTEGRATIONS.md) | Gravity and Singularity gRPC contracts, MCP server definitions, secret placeholders |
 | [OBSERVABILITY.md](OBSERVABILITY.md) | Trace model, decision log, metrics, the Traces page |
 | [DESIGN_GUIDELINE.md](DESIGN_GUIDELINE.md) | Helios's instantiation of the snakeNet.org Frontend Design Guideline |
@@ -217,6 +217,8 @@ erDiagram
         text model_id "provider's identifier"
         text display_name
         bool censored "default true"
+        text_array purposes "default text"
+        text_array complexities "default low, medium, high"
         bool enabled
         int context_window "nullable"
     }
@@ -413,6 +415,7 @@ services; secrets have no defaults.
 | `HELIOS_SYNC_WAIT_SECS` | `300` | how long a non-streaming request waits for a COMPLEX run |
 | `HELIOS_PLAN_REPAIR_ATTEMPTS` | `1` | re-asks after an invalid plan |
 | `HELIOS_MAX_TOOL_ROUNDS` | `12` | tool-call rounds per worker (API providers) |
+| `HELIOS_MAX_MEDIA_MB` | `25` | largest picture, video or audio file handed to a client (CHAT_API §5.1) |
 | `HELIOS_KEEPALIVE_SECS` | `15` | SSE comment interval while a run works |
 | `HELIOS_MCP_ALLOW_STDIO` | `false` | allow Gravity MCP Tools that spawn local processes |
 | `HELIOS_CLI_WORKDIR` | `$TMPDIR/helios-cli` | parent of per-call scratch dirs for CLI providers |
@@ -431,7 +434,7 @@ services; secrets have no defaults.
 flowchart LR
     rail["Right nav rail<br/>(logo toggles labels)"]
     rail --> dash["Dashboard<br/>usage · top agents/models · tokens · tok/s"]
-    rail --> prov["Providers<br/>list · add/edit · models · censored flag · stats"]
+    rail --> prov["Providers<br/>list · add/edit · models · censored flag · specialisations · stats"]
     rail --> orch["Orchestrator<br/>provider · model · system prompt · protocol skill"]
     rail --> tr["Traces<br/>filter by user/project/chat → run waterfall"]
     rail --> docs["API docs<br/>(Swagger UI link)"]

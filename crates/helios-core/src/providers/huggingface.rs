@@ -1,5 +1,7 @@
 //! Hugging Face: dedicated Inference Endpoints or the Inference Providers router.
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -10,6 +12,8 @@ use super::types::*;
 use super::{LlmProvider, ProviderSettings};
 
 const HUB_URL: &str = "https://huggingface.co";
+/// An endpoint scaled to zero answers 503 while it starts: wait 10 s, 20 s, … 50 s.
+const WAKE_UP_STEP: Duration = Duration::from_secs(10);
 
 pub struct HuggingFace {
     client: OpenAiCompat,
@@ -48,7 +52,7 @@ impl HuggingFace {
         let organization = settings.config.get("billing_organization").map(String::as_str);
         Self {
             credits_url: credits_url(&base, organization),
-            client: OpenAiCompat::new(http, &api_base(&base), settings.secret("token")),
+            client: OpenAiCompat::new(http, &api_base(&base), settings.secret("token")).waking_up(WAKE_UP_STEP),
         }
     }
 }

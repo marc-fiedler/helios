@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::LlmProvider;
 use super::types::*;
+use crate::media::Media;
 use crate::store::Store;
 use crate::store::calls::LlmCallRow;
 
@@ -197,6 +198,7 @@ pub async fn start(
                     recorder.first_token();
                     recorder.outcome.text.push_str(text);
                 }
+                Ok(ChatEvent::Media(_)) => recorder.first_token(),
                 Ok(ChatEvent::ToolCall(call)) => {
                     recorder.first_token();
                     recorder.outcome.tool_calls.push(call.clone());
@@ -237,6 +239,7 @@ pub async fn start(
 #[derive(Debug, Clone)]
 pub struct Completion {
     pub text: String,
+    pub media: Vec<Media>,
     pub tool_calls: Vec<ToolCallRequest>,
     pub usage: TokenUsage,
     pub finish_reason: FinishReason,
@@ -246,6 +249,7 @@ pub struct Completion {
 pub async fn collect(mut stream: ChatStream, mut on_text: impl FnMut(&str)) -> Result<Completion, ProviderError> {
     let mut completion = Completion {
         text: String::new(),
+        media: Vec::new(),
         tool_calls: Vec::new(),
         usage: TokenUsage::default(),
         finish_reason: FinishReason::Stop,
@@ -256,6 +260,7 @@ pub async fn collect(mut stream: ChatStream, mut on_text: impl FnMut(&str)) -> R
                 on_text(&text);
                 completion.text.push_str(&text);
             }
+            ChatEvent::Media(media) => completion.media.push(media),
             ChatEvent::ToolCall(call) => completion.tool_calls.push(call),
             ChatEvent::Usage(usage) => completion.usage = usage,
             ChatEvent::Done { finish_reason } => completion.finish_reason = finish_reason,

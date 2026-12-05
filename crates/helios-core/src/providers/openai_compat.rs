@@ -6,6 +6,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use reqwest::StatusCode;
@@ -14,8 +16,13 @@ use tokio_util::sync::CancellationToken;
 
 use super::types::*;
 use crate::config::Secret;
+use crate::media::{self, Media};
 
 const RETRY_DELAY: Duration = Duration::from_millis(800);
+/// Retries of an HTTP 503 where [`OpenAiCompat::waking_up`] applies; the n-th waits n steps.
+const WAKE_UP_RETRIES: u32 = 5;
+/// A bound on memory; what may reach the client is limited by `HELIOS_MAX_MEDIA_MB`.
+const MAX_STREAMED_AUDIO: usize = 128 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct OpenAiCompat {
@@ -23,6 +30,8 @@ pub struct OpenAiCompat {
     /// Without trailing slash; `/chat/completions` is appended.
     base_url: String,
     api_key: Secret,
+    /// Set when an HTTP 503 means "still starting": how much longer each retry waits.
+    wake_up_step: Option<Duration>,
 }
 
 /// The HTTP client all providers share: bounded connect, bounded silence, unbounded total time.
@@ -74,6 +83,10 @@ pub fn request_body(call: &ChatCall) -> Value {
 /// Assembles streamed chunks into [`ChatEvent`]s.
 #[derive(Default)]
 pub struct Assembler {
+    media: Vec<Media>,
+    /// A streamed audio answer, decoded fragment by fragment.
+    audio: Vec<u8>,
+    audio_format: Option<String>,
     /// Tool call fragments by index.
     tools: BTreeMap<u64, (String, String, String)>,
     usage: Option<TokenUsage>,
@@ -141,7 +154,33 @@ impl Assembler {
                 }
             }
         }
-        Ok(delta.get("content").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string))
+        // Some servers repeat the whole message at the end of a stream.
+        for media in Media::from_message(delta) {
+            if !self.media.contains(&media) {
+                self.media.push(media);
+            }
+        }
+        let mut transcript = None;
+        if let Some(audio) = delta.get("audio") {
+            if let Some(format) = audio.get("format").and_then(Value::as_str) {
+                self.audio_format = Some(format.to_string());
+            }
+            if let Some(data) = audio.get("data").and_then(Value::as_str) {
+                let bytes = STANDARD.decode(data).map_err(|_| ProviderError::protocol("unreadable audio data"))?;
+                if self.audio.len() + bytes.len() > MAX_STREAMED_AUDIO {
+                    return Err(ProviderError::protocol("the audio answer is too large"));
+                }
+                self.audio.extend(bytes);
+            }
+            transcript = audio.get("transcript").and_then(Value::as_str);
+        }
+        let content = match delta.get("content") {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Array(parts)) => parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect(),
+            // An audio answer's words stand in for the text it does not have.
+            _ => transcript.unwrap_or_default().to_string(),
+        };
+        Ok(Some(content).filter(|s| !s.is_empty()))
     }
 
     /// The closing events. A stream that never named a finish reason was cut off.
@@ -149,7 +188,8 @@ impl Assembler {
         if self.finish.is_none() && !saw_done {
             return Err(ProviderError::new(ProviderErrorKind::Server, "the response stream ended early"));
         }
-        let mut events = Vec::new();
+        let mut events: Vec<ChatEvent> = self.media.into_iter().map(ChatEvent::Media).collect();
+        events.extend(media::streamed_audio(self.audio, self.audio_format.as_deref()).map(ChatEvent::Media));
         let has_tools = !self.tools.is_empty();
         for (index, (id, name, arguments)) in self.tools {
             let id = if id.is_empty() { format!("call_{index}_{}", uuid::Uuid::new_v4().simple()) } else { id };
@@ -169,7 +209,14 @@ impl Assembler {
 
 impl OpenAiCompat {
     pub fn new(http: reqwest::Client, base_url: &str, api_key: Secret) -> Self {
-        Self { http, base_url: base_url.trim_end_matches('/').to_string(), api_key }
+        Self { http, base_url: base_url.trim_end_matches('/').to_string(), api_key, wake_up_step: None }
+    }
+
+    /// Treat HTTP 503 from the endpoint as "waking up": retry [`WAKE_UP_RETRIES`] times, waiting
+    /// `step`, then `2 × step` and so on, and only then report an error.
+    pub fn waking_up(mut self, step: Duration) -> Self {
+        self.wake_up_step = Some(step);
+        self
     }
 
     pub fn base_url(&self) -> &str {
@@ -224,50 +271,84 @@ impl OpenAiCompat {
             Some((name, value)) => request.header(name, value),
             None => request.bearer_auth(self.api_key.expose()),
         };
-        let response = request.send().await.map_err(|e| self.transport_error(e))?;
-        if !response.status().is_success() {
-            return Err(self.status_error(response).await);
-        }
+        // Only the endpoint itself wakes up; other hosts (the Hub's billing API) do not.
+        let wake_up_step = self.wake_up_step.filter(|_| url.starts_with(&self.base_url));
+        let response = self.execute(request, wake_up_step, false, &CancellationToken::new()).await?;
         response.json().await.map_err(|_| ProviderError::protocol("the provider did not answer with JSON"))
     }
 
-    async fn send(&self, body: &Value) -> Result<reqwest::Response, ProviderError> {
-        let mut request = self.http.post(format!("{}/chat/completions", self.base_url)).json(body);
-        if !self.api_key.is_empty() {
-            request = request.bearer_auth(self.api_key.expose());
-        }
-        let response = request.send().await.map_err(|e| self.transport_error(e))?;
-        if response.status().is_success() { Ok(response) } else { Err(self.status_error(response).await) }
-    }
-
-    /// Send, retrying once on rate limits, server errors and connection failures.
-    async fn send_with_retry(
+    /// Send until success or until the retries are used up. A 503 follows the wake-up schedule
+    /// when `wake_up_step` is set; with `retry_once`, any other transient failure (rate limit,
+    /// server error, no connection) gets one more try.
+    async fn execute(
         &self,
-        body: &Value,
+        request: reqwest::RequestBuilder,
+        wake_up_step: Option<Duration>,
+        mut retry_once: bool,
         cancel: &CancellationToken,
     ) -> Result<reqwest::Response, ProviderError> {
-        let mut attempt = 0;
+        let mut wake_ups = 0;
+        let mut waited = Duration::ZERO;
         loop {
+            let attempt =
+                request.try_clone().ok_or_else(|| ProviderError::protocol("the request cannot be repeated"))?;
             let result = tokio::select! {
                 _ = cancel.cancelled() => return Err(ProviderError::cancelled()),
-                result = self.send(body) => result,
+                result = attempt.send() => result,
             };
-            match result {
-                Err(e) if e.retryable() && attempt == 0 => {
-                    attempt += 1;
-                    tracing::debug!(error = %e, "retrying provider call");
-                    tokio::select! {
-                        _ = cancel.cancelled() => return Err(ProviderError::cancelled()),
-                        _ = tokio::time::sleep(RETRY_DELAY) => {}
+            let delay = match result {
+                Ok(response) if response.status().is_success() => return Ok(response),
+                Ok(response) => match wake_up_step.filter(|_| response.status() == StatusCode::SERVICE_UNAVAILABLE) {
+                    Some(step) if wake_ups < WAKE_UP_RETRIES => {
+                        wake_ups += 1;
+                        let delay = step * wake_ups;
+                        tracing::info!(retry = wake_ups, ?delay, "endpoint answered 503, probably waking up; waiting");
+                        delay
                     }
+                    Some(_) => {
+                        let last = self.status_error(response).await;
+                        return Err(ProviderError::new(
+                            last.kind,
+                            format!(
+                                "the endpoint is still unavailable after {WAKE_UP_RETRIES} retries over {} seconds; \
+                                 it may not have finished waking up, or it is down. Try again in a few minutes \
+                                 and check the endpoint's status if it persists. Last answer: {}",
+                                waited.as_secs(),
+                                last.message
+                            ),
+                        ));
+                    }
+                    None => {
+                        let error = self.status_error(response).await;
+                        if !std::mem::take(&mut retry_once) || !error.retryable() {
+                            return Err(error);
+                        }
+                        tracing::debug!(%error, "retrying provider call");
+                        RETRY_DELAY
+                    }
+                },
+                Err(e) => {
+                    let error = self.transport_error(e);
+                    if !std::mem::take(&mut retry_once) || !error.retryable() {
+                        return Err(error);
+                    }
+                    tracing::debug!(%error, "retrying provider call");
+                    RETRY_DELAY
                 }
-                other => return other,
+            };
+            tokio::select! {
+                _ = cancel.cancelled() => return Err(ProviderError::cancelled()),
+                _ = tokio::time::sleep(delay) => waited += delay,
             }
         }
     }
 
     pub async fn chat(&self, call: &ChatCall, cancel: CancellationToken) -> Result<ChatStream, ProviderError> {
-        let response = self.send_with_retry(&request_body(call), &cancel).await?;
+        let mut request = self.http.post(format!("{}/chat/completions", self.base_url)).json(&request_body(call));
+        if !self.api_key.is_empty() {
+            request = request.bearer_auth(self.api_key.expose());
+        }
+        let response = self.execute(request, self.wake_up_step, true, &cancel).await?;
         let is_json = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -322,7 +403,85 @@ impl OpenAiCompat {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     use super::*;
+
+    /// A server answering 503 to the first `unavailable` requests, then an empty JSON completion.
+    async fn sleepy_server(unavailable: u32) -> (String, Arc<AtomicU32>) {
+        use axum::response::IntoResponse;
+
+        let hits = Arc::new(AtomicU32::new(0));
+        let counter = hits.clone();
+        let router = axum::Router::new().fallback(move || {
+            let hit = counter.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if hit < unavailable {
+                    (axum::http::StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable").into_response()
+                } else {
+                    axum::Json(json!({"choices":[{"message":{"content":"awake"},"finish_reason":"stop"}]}))
+                        .into_response()
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (url, hits)
+    }
+
+    fn client(url: &str) -> OpenAiCompat {
+        OpenAiCompat::new(http_client(), url, Secret::new(String::new()))
+    }
+
+    fn hello() -> ChatCall {
+        ChatCall::new("m", Purpose::Test, vec![Message::user("hi")])
+    }
+
+    #[tokio::test]
+    async fn a_waking_endpoint_is_waited_for_without_an_error() {
+        let (url, hits) = sleepy_server(WAKE_UP_RETRIES).await;
+        let client = client(&url).waking_up(Duration::from_millis(2));
+        let started = std::time::Instant::now();
+        let mut stream = client.chat(&hello(), CancellationToken::new()).await.unwrap();
+        assert_eq!(stream.next().await.unwrap().unwrap(), ChatEvent::TextDelta("awake".into()));
+        assert_eq!(hits.load(Ordering::SeqCst), 6);
+        // 1 + 2 + 3 + 4 + 5 steps.
+        assert!(started.elapsed() >= Duration::from_millis(30));
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_that_stays_unavailable_fails_clearly() {
+        let (url, hits) = sleepy_server(u32::MAX).await;
+        let client = client(&url).waking_up(Duration::from_millis(1));
+        let error = client.chat(&hello(), CancellationToken::new()).await.err().unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 6);
+        assert_eq!(error.kind, ProviderErrorKind::Server);
+        assert!(error.message.contains("still unavailable after 5 retries"), "{error}");
+        assert!(error.message.contains("HTTP 503"), "{error}");
+        // The model list waits the same way.
+        assert!(client.get_json(&format!("{url}/models"), None).await.is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 12);
+    }
+
+    #[tokio::test]
+    async fn without_wake_up_a_503_is_retried_once_and_waiting_can_be_cancelled() {
+        let (url, hits) = sleepy_server(u32::MAX).await;
+        assert!(client(&url).chat(&hello(), CancellationToken::new()).await.is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stop.cancel();
+        });
+        let waiting = client(&url).waking_up(Duration::from_secs(10));
+        let error = waiting.chat(&hello(), cancel).await.err().unwrap();
+        assert_eq!(error.kind, ProviderErrorKind::Cancelled);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
 
     #[test]
     fn tool_call_fragments_are_assembled_across_chunks() {
@@ -345,6 +504,23 @@ mod tests {
             ChatEvent::Usage(TokenUsage { prompt_tokens: 7, completion_tokens: 3, cached_tokens: 0 })
         );
         assert_eq!(events[3], ChatEvent::Done { finish_reason: FinishReason::ToolCalls });
+    }
+
+    #[test]
+    fn media_is_collected_once_and_audio_fragments_are_joined() {
+        let mut a = Assembler::default();
+        let picture = json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}});
+        let first = json!({"choices":[{"delta":{"content":[{"type":"text","text":"Here."}, picture]}}]});
+        assert_eq!(a.push(&first).unwrap().as_deref(), Some("Here."));
+        assert_eq!(a.push(&json!({"choices":[{"delta":{"images":[picture]}}]})).unwrap(), None);
+        let audio = |data: &str| json!({"choices":[{"delta":{"audio":{"data": data, "transcript": "hi"}}}]});
+        assert_eq!(a.push(&audio("AAA=")).unwrap().as_deref(), Some("hi"));
+        a.push(&audio("AAA=")).unwrap();
+        let events = a.finish(true).unwrap();
+        let media: Vec<&Media> =
+            events.iter().filter_map(|e| if let ChatEvent::Media(m) = e { Some(m) } else { None }).collect();
+        assert_eq!(media.len(), 2, "{media:?}");
+        assert!(media[1].url.starts_with("data:audio/wav;base64,"));
     }
 
     #[test]

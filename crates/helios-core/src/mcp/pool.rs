@@ -15,6 +15,7 @@ use serde_json::Value;
 use tokio::sync::OnceCell;
 
 use super::spec::{McpServerSpec, Transport};
+use crate::media::Media;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -35,6 +36,7 @@ pub struct McpServer {
 #[derive(Debug, Clone)]
 pub struct CallResult {
     pub text: String,
+    pub media: Vec<Media>,
     pub is_error: bool,
 }
 
@@ -90,17 +92,29 @@ impl McpServer {
         if let Value::Object(map) = arguments {
             params = params.with_arguments(map);
         }
-        let error = |text: String| CallResult { text, is_error: true };
+        let error = |text: String| CallResult { text, media: Vec::new(), is_error: true };
         match tokio::time::timeout(CALL_TIMEOUT, self.service.call_tool(params)).await {
             Err(_) => error(format!("the call timed out after {} s", CALL_TIMEOUT.as_secs())),
             Ok(Err(e)) => error(format!("the call failed: {e}")),
             Ok(Ok(result)) => {
+                let mut media = Vec::new();
                 let mut text = result
                     .content
                     .iter()
                     .map(|block| match block {
                         ContentBlock::Text(t) => t.text.clone(),
-                        other => serde_json::to_string(other).unwrap_or_default(),
+                        other => {
+                            let value = serde_json::to_value(other).unwrap_or_default();
+                            match Media::for_user(&value) {
+                                // The model needs to know it exists, not its base64.
+                                Some(file) => {
+                                    let note = format!("[{} delivered to the user]", file.kind.as_str());
+                                    media.push(file);
+                                    note
+                                }
+                                None => value.to_string(),
+                            }
+                        }
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
@@ -109,7 +123,7 @@ impl McpServer {
                 {
                     text = structured.to_string();
                 }
-                CallResult { text, is_error: result.is_error.unwrap_or(false) }
+                CallResult { text, media, is_error: result.is_error.unwrap_or(false) }
             }
         }
     }

@@ -16,6 +16,7 @@ use super::registry::{ProviderKind, ProviderKindDescriptor, descriptor};
 use super::types::*;
 use super::{LlmProvider, ProviderSettings, schema};
 use crate::mcp::spec::{McpServerSpec, Transport};
+use crate::media::Media;
 
 /// Everything that lets the model run commands, read files or reach the network on its own.
 /// `code_mode_host` stays on: MCP tools are reached through it (spike S2).
@@ -279,6 +280,8 @@ impl LineParser for Parser {
                             Some(e) => e.to_string(),
                             None => content_text(&item["result"]["content"]),
                         };
+                        let parts = item["result"]["content"].as_array().into_iter().flatten();
+                        events.extend(parts.filter_map(Media::for_user).map(ChatEvent::Media));
                         events.push(ChatEvent::ExternalTool {
                             name: format!(
                                 "{}__{}",

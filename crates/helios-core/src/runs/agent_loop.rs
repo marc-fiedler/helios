@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::context::RunContext;
+use crate::media::Media;
 use crate::orchestrator::settings::ResolvedModel;
 use crate::providers::metered::Completion;
 use crate::providers::{ChatCall, Message, ProviderError, ProviderErrorKind, Role, ToolCallRequest};
@@ -22,17 +23,19 @@ pub struct ToolOutput {
     /// What the model receives.
     pub content: String,
     pub is_error: bool,
+    /// Files for the user.
+    pub media: Vec<Media>,
     /// The untruncated result, when `content` was cut; the trace keeps it.
     pub full: Option<String>,
 }
 
 impl ToolOutput {
     pub fn ok(content: impl Into<String>) -> Self {
-        Self { content: content.into(), is_error: false, full: None }
+        Self { content: content.into(), is_error: false, media: Vec::new(), full: None }
     }
 
     pub fn error(message: impl Into<String>) -> Self {
-        Self { content: json!({ "error": message.into() }).to_string(), is_error: true, full: None }
+        Self { is_error: true, ..Self::ok(json!({ "error": message.into() }).to_string()) }
     }
 }
 
@@ -165,6 +168,9 @@ impl Loop<'_> {
             },
         };
         let latency = started.elapsed().as_millis() as u64;
+        for media in &output.media {
+            self.run.show(media, self.trace).await;
+        }
         self.trace.event(
             "tool.result",
             json!({

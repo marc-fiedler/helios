@@ -1,6 +1,7 @@
 //! Which model serves an agent (docs/ORCHESTRATOR.md §5). Nobody configures a worker model: every
-//! available model of every provider is a candidate, and they take turns. A censored model never
-//! stands in for an uncensored one, and every choice is traced with its reason.
+//! available model that is designated for the agent's purpose and complexity is a candidate, and
+//! they take turns. Nothing stands in: not a censored model for an uncensored one, not another
+//! purpose, not a lower or higher complexity level. Every choice is traced with its reason.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -8,9 +9,11 @@ use std::sync::Mutex;
 use chrono::Utc;
 use uuid::Uuid;
 
+use super::plan::PlanAgent;
 use super::settings::ResolvedModel;
 use crate::error::{Error, Result};
 use crate::runs::context::RunContext;
+use crate::specialisation::{SolverComplexity, SolverPurpose};
 
 /// Least recently used first, remembered for the life of the process.
 #[derive(Default)]
@@ -31,23 +34,63 @@ impl Rotation {
     }
 }
 
+/// The models of `pool` that are designated for what `agent` needs, or why there is none.
+fn suitable<'a>(pool: &'a [ResolvedModel], agent: &PlanAgent) -> Result<Vec<&'a ResolvedModel>> {
+    if pool.is_empty() {
+        return Err(Error::NotConfigured("every model is suspended or its provider disabled".into()));
+    }
+    let uncensored = agent.requires_uncensored;
+    let allowed: Vec<&ResolvedModel> = pool.iter().filter(|m| !uncensored || !m.model.censored).collect();
+    if allowed.is_empty() {
+        return Err(Error::NoUncensoredModel(
+            "the plan needs an uncensored model, but no model that is marked uncensored and not suspended exists"
+                .into(),
+        ));
+    }
+    let (purpose, level) = (agent.solver_purpose, agent.solver_complexity);
+    let who = format!("agent {} ({:?})", agent.step, agent.role);
+    let kind = if uncensored { "active uncensored model" } else { "active model" };
+    let for_purpose: Vec<&ResolvedModel> =
+        allowed.into_iter().filter(|m| m.model.purposes.iter().any(|p| p == purpose.as_str())).collect();
+    if for_purpose.is_empty() {
+        return Err(Error::NoSuitableModel(format!(
+            "No model can serve {who}: it needs {}, but no {kind} is designated for that purpose. \
+             Designate a model for it on the Providers page.",
+            purpose.label()
+        )));
+    }
+    let levels: Vec<&str> = SolverComplexity::ALL
+        .iter()
+        .map(|c| c.as_str())
+        .filter(|c| for_purpose.iter().any(|m| m.model.complexities.iter().any(|have| have == c)))
+        .collect();
+    let matching: Vec<&ResolvedModel> =
+        for_purpose.into_iter().filter(|m| m.model.complexities.iter().any(|c| c == level.as_str())).collect();
+    if matching.is_empty() {
+        return Err(Error::NoSuitableModel(format!(
+            "No model can serve {who}: it needs {} at {} complexity, but every {kind} for that purpose is designated \
+             for {} only. A lower or higher level is never used instead. Designate a model for {} complexity on the \
+             Providers page.",
+            purpose.label(),
+            level.as_str(),
+            levels.join(" and "),
+            level.as_str()
+        )));
+    }
+    Ok(matching)
+}
+
+fn describe(uncensored: bool, purpose: SolverPurpose, level: SolverComplexity) -> String {
+    let uncensored = if uncensored { "uncensored, " } else { "" };
+    format!("{uncensored}{}, {} complexity", purpose.label(), level.as_str())
+}
+
 impl RunContext {
-    /// The models that can work right now: not suspended (they would not be in the pool), uncensored
-    /// if asked for, and on a provider that has credits or usage left.
-    pub(crate) async fn candidates(&self, uncensored: bool) -> Result<Vec<&ResolvedModel>> {
-        let suitable: Vec<&ResolvedModel> =
-            self.settings.pool.iter().filter(|m| !uncensored || !m.model.censored).collect();
-        if suitable.is_empty() {
-            return Err(if uncensored {
-                Error::NoUncensoredModel(
-                    "the plan needs an uncensored model, but no model that is marked uncensored and not suspended \
-                     exists"
-                        .into(),
-                )
-            } else {
-                Error::NotConfigured("every model is suspended or its provider disabled".into())
-            });
-        }
+    /// The models that can work for `agent` right now: not suspended (they would not be in the
+    /// pool), uncensored if asked for, designated for its purpose and complexity, and on a provider
+    /// that has credits or usage left.
+    pub(crate) async fn candidates(&self, agent: &PlanAgent) -> Result<Vec<&ResolvedModel>> {
+        let suitable = suitable(&self.settings.pool, agent)?;
         let providers: HashSet<Uuid> = suitable.iter().map(|m| m.provider.id).collect();
         let mut used_up = HashSet::new();
         for id in providers {
@@ -59,7 +102,11 @@ impl RunContext {
         let available: Vec<&ResolvedModel> =
             suitable.into_iter().filter(|m| !used_up.contains(&m.provider.id)).collect();
         if available.is_empty() {
-            return Err(Error::RateLimited("every suitable provider has used up its credits or quota".into()));
+            return Err(Error::RateLimited(format!(
+                "every suitable provider has used up its credits or quota (agent {} needs {})",
+                agent.step,
+                describe(agent.requires_uncensored, agent.solver_purpose, agent.solver_complexity)
+            )));
         }
         Ok(available)
     }
@@ -70,11 +117,11 @@ impl RunContext {
     /// them are preferred. `pinned`: the model a suspended agent was working with.
     pub(crate) async fn model_for(
         &self,
-        uncensored: bool,
+        agent: &PlanAgent,
         client_tools: bool,
         pinned: Option<Uuid>,
     ) -> Result<(&ResolvedModel, &'static str)> {
-        let mut candidates = self.candidates(uncensored).await?;
+        let mut candidates = self.candidates(agent).await?;
         if let Some(model) = pinned.and_then(|id| candidates.iter().find(|m| m.model.id == id)) {
             return Ok((model, "resumed"));
         }
@@ -91,7 +138,7 @@ impl RunContext {
             .rotation
             .pick(&ids, self.settings.orchestrator.model.id)
             .ok_or_else(|| Error::Internal("no model to choose from".into()))?;
-        Ok((candidates[index], if uncensored { "uncensored" } else { "rotation" }))
+        Ok((candidates[index], if agent.requires_uncensored { "uncensored" } else { "rotation" }))
     }
 }
 

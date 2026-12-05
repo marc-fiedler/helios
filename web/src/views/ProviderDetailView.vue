@@ -162,6 +162,8 @@ async function remove() {
             <TableRow>
               <TableHead>Name</TableHead>
               <TableHead>Model id</TableHead>
+              <TableHead>Purpose</TableHead>
+              <TableHead>Complexity</TableHead>
               <TableHead>Flags</TableHead>
               <TableHead class="w-32 text-right">Actions</TableHead>
             </TableRow>
@@ -170,6 +172,16 @@ async function remove() {
             <TableRow v-for="m in provider.models" :key="m.id">
               <TableCell class="font-medium">{{ m.display_name }}</TableCell>
               <TableCell class="font-mono text-xs">{{ m.model_id }}</TableCell>
+              <TableCell>
+                <div class="flex flex-wrap gap-1.5">
+                  <Badge v-for="p in m.purposes" :key="p" variant="outline">{{ p }}</Badge>
+                </div>
+              </TableCell>
+              <TableCell>
+                <div class="flex flex-wrap gap-1.5">
+                  <Badge v-for="c in m.complexities" :key="c" variant="outline">{{ c }}</Badge>
+                </div>
+              </TableCell>
               <TableCell>
                 <div class="flex gap-1.5">
                   <Badge :variant="m.censored ? 'outline' : 'accent'">{{ m.censored ? 'censored' : 'uncensored' }}</Badge>

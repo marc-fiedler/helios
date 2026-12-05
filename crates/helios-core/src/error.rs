@@ -36,6 +36,9 @@ pub enum Error {
     InvalidPlan(String),
     #[error("{0}")]
     NoUncensoredModel(String),
+    /// No model is designated for what an agent needs.
+    #[error("{0}")]
+    NoSuitableModel(String),
     #[error("database error: {0}")]
     Database(String),
     #[error("{0}")]
@@ -64,6 +67,7 @@ impl Error {
             Self::Timeout(_) => "timeout",
             Self::InvalidPlan(_) => "invalid_plan",
             Self::NoUncensoredModel(_) => "no_uncensored_model",
+            Self::NoSuitableModel(_) => "no_suitable_model",
             Self::Database(_) => "database",
             Self::Config(_) => "config",
             Self::Internal(_) => "internal",

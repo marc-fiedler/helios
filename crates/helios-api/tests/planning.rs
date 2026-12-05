@@ -6,8 +6,9 @@ use axum::http::StatusCode;
 use helios_core::gravity::Skill;
 use helios_core::providers::admin::ModelUpdate;
 use helios_core::providers::{ProviderError, ProviderErrorKind, Purpose, Role};
+use helios_core::specialisation::{SolverComplexity, SolverPurpose};
 use helios_core::testing::catalog::{FakeCatalog, GOOD_KEY, meta, tool};
-use helios_core::testing::scripted::{Script, ScriptedProvider, failure, simple_plan, text, tool_call};
+use helios_core::testing::scripted::{Script, ScriptedProvider, complex_plan, failure, simple_plan, text, tool_call};
 use serde_json::{Value, json};
 
 async fn ask(app: &common::TestApp) -> (StatusCode, Value) {
@@ -191,7 +192,7 @@ async fn any_available_model_serves_agents_and_suspended_or_spent_ones_do_not() 
 
     // A suspended model is passed over.
     let provider = app.core.list_providers().await.unwrap()[0].id;
-    let suspend = ModelUpdate { display_name: None, censored: None, enabled: Some(false), context_window: None };
+    let suspend = ModelUpdate { enabled: Some(false), ..Default::default() };
     app.core.update_model(provider, ids[1], suspend).await.unwrap();
     for _ in 0..2 {
         assert_eq!(ask(&app).await.0, StatusCode::OK);
@@ -208,5 +209,63 @@ async fn any_available_model_serves_agents_and_suspended_or_spent_ones_do_not() 
     let (status, error) = ask(&app).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{error}");
     pool.close().await;
+    app.drop_database().await;
+}
+
+async fn designate(app: &common::TestApp, id: uuid::Uuid, purpose: SolverPurpose, levels: &[SolverComplexity]) {
+    let provider = app.core.list_providers().await.unwrap()[0].id;
+    let update =
+        ModelUpdate { purposes: Some(vec![purpose]), complexities: Some(levels.to_vec()), ..Default::default() };
+    app.core.update_model(provider, id, update).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn only_a_model_of_exactly_the_purpose_and_complexity_serves_an_agent() {
+    use SolverComplexity::{High, Low, Medium};
+    let mut plan = simple_plan();
+    plan["agents"][0]["solver_complexity"] = json!("medium");
+    let model = planner((0..8).map(|_| text(plan.to_string())).collect());
+    let app = common::app_with(catalog(), Some(model.clone()), &[]).await;
+    let ids = app.configure(&[("low", true), ("high", true), ("painter", true)]).await;
+    designate(&app, ids[0], SolverPurpose::Text, &[Low]).await;
+    designate(&app, ids[1], SolverPurpose::Text, &[High]).await;
+    designate(&app, ids[2], SolverPurpose::Image, &[Medium]).await;
+
+    // A level below, a level above and the right level for another purpose: none of them will do.
+    let (status, error) = ask(&app).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{error}");
+    assert_eq!(error["error"]["code"], "no_suitable_model");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.contains("Text Generation at medium complexity") && message.contains("low and high"), "{message}");
+    assert!(model.calls().iter().all(|c| c.purpose == Purpose::Plan), "no agent may have run");
+
+    // The model designated for exactly that serves it, every time.
+    designate(&app, ids[1], SolverPurpose::Text, &[Medium, High]).await;
+    for _ in 0..3 {
+        let (status, completion) = ask(&app).await;
+        assert_eq!(status, StatusCode::OK, "{completion}");
+        assert_eq!(model.calls().last().unwrap().model, "high");
+    }
+    let selected = events(&app).await;
+    let selected = find(&selected, "decision.model_selected")[0];
+    assert_eq!((&selected["solver_purpose"], &selected["solver_complexity"]), (&json!("text"), &json!("medium")));
+    app.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn a_purpose_nobody_serves_fails_before_any_agent_starts() {
+    let mut plan = complex_plan(&[(1, &[], false), (2, &[1], true)]);
+    plan["agents"][1]["solver_purpose"] = json!("video");
+    let model = planner(vec![text(plan.to_string())]);
+    let app = common::app_with(catalog(), Some(model.clone()), &[]).await;
+    app.configure(&[("orchestrator", true)]).await;
+    let (status, error) = ask(&app).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{error}");
+    assert_eq!(error["error"]["code"], "no_suitable_model");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.contains("agent 2") && message.contains("Video Generation"), "{message}");
+    assert_eq!(model.calls().len(), 1, "only the planning call");
     app.drop_database().await;
 }
