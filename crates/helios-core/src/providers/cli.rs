@@ -121,6 +121,41 @@ pub async fn version(binary: &str) -> Result<String, ProviderError> {
     Ok(String::from_utf8_lossy(&output.stdout).lines().next().unwrap_or_default().trim().to_string())
 }
 
+/// Ask a CLI something outside a model call: write `requests` as JSON lines and return the first
+/// output line `wanted` accepts. Input stays open until then; the process group is ended after.
+pub async fn ask(
+    binary: &str,
+    args: &[&str],
+    env: &BTreeMap<String, String>,
+    scratch: &Scratch,
+    requests: &[Value],
+    wanted: impl Fn(&Value) -> bool,
+) -> Result<Value, ProviderError> {
+    let fail = |what: &str| ProviderError::new(ProviderErrorKind::Server, format!("{binary}: {what}"));
+    let mut command = command(binary, env);
+    command.args(args).current_dir(scratch.work()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = command.spawn().map_err(|e| spawn_error(binary, e))?;
+    let mut input = child.stdin.take().ok_or_else(|| fail("no input pipe"))?;
+    let mut lines = BufReader::new(child.stdout.take().ok_or_else(|| fail("no output pipe"))?).lines();
+    let exchange = async {
+        for request in requests {
+            input.write_all(format!("{request}\n").as_bytes()).await.map_err(|e| fail(&e.to_string()))?;
+        }
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Ok(message) = serde_json::from_str::<Value>(&line)
+                && wanted(&message)
+            {
+                return Ok(message);
+            }
+        }
+        Err(fail("no answer"))
+    };
+    let answer = tokio::time::timeout(Duration::from_secs(30), exchange).await.map_err(|_| fail("timed out"));
+    drop(input);
+    terminate(&mut child).await;
+    answer?
+}
+
 /// Signal the CLI and everything it started.
 #[cfg(unix)]
 fn signal(child: &Child, signal: i32) {

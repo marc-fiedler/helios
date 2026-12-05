@@ -68,7 +68,7 @@ flowchart TD
 | `tool.called` / `tool.result` | source, name, arguments, result preview, ms, error |
 | `decision.plan_invalid` | attempt, errors[], raw output |
 | `decision.plan_accepted` | complexity, confidence, reasoning, agents (step, role, waits, tools, uncensored) |
-| `decision.model_selected` | step, model, reason (`uncensored`, `worker_default`, `orchestrator_default`) |
+| `decision.model_selected` | step, model, reason (`uncensored`, `rotation`, `resumed`) |
 | `decision.tool_granted` / `decision.tool_rejected` | step, tool, reason (`not_mountable: …`) |
 | `agent.state` | step, from → to, cause (`dependency_failed:2`, `timeout`, …) |
 | `control.intent` | `status` \| `stop` \| `other`, user message |

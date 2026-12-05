@@ -22,6 +22,10 @@ function age(value) {
 }
 
 const quota = computed(() => props.summary.quota);
+const credits = computed(() => {
+  const value = quota.value?.credits_remaining;
+  return value === null || value === undefined ? 'unknown' : `$${Number(value).toFixed(2)}`;
+});
 const windows = computed(() =>
   [
     ['Session', quota.value?.session_used_pct, quota.value?.session_resets_at],
@@ -34,7 +38,11 @@ const colour = (pct) => (pct >= 100 ? 'var(--destructive)' : pct >= 80 ? 'var(--
 <template>
   <div v-if="summary.quota_kind !== 'none'" class="space-y-2" :class="quota?.stale ? 'opacity-50' : ''">
     <template v-if="summary.quota_kind === 'credits'">
-      <p class="text-xs text-muted-foreground">Credits left: <span class="text-foreground">{{ quota?.credits_remaining ?? 'unknown' }}</span></p>
+      <p class="text-xs text-muted-foreground">
+        Credits left: <span class="text-foreground">{{ credits }}</span>
+        <span v-if="quota?.billing_mode"> · {{ quota.billing_mode === 'prepaid' ? 'prepaid' : 'pay-as-you-go' }}</span>
+      </p>
+      <p v-if="summary.quota_error" class="text-xs text-destructive-text">{{ summary.quota_error }}</p>
     </template>
     <p v-else-if="!windows.length" class="text-xs text-muted-foreground">Quota: unknown</p>
     <div v-for="[label, pct, resets] in windows" :key="label">

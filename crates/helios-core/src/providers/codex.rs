@@ -2,18 +2,15 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::DateTime;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use super::claude_code::{suggested, test_cli};
+use super::claude_code::test_cli;
 use super::cli::{self, Invocation, LineParser, Scratch, render_prompt};
 use super::registry::{ProviderKind, ProviderKindDescriptor, descriptor};
 use super::types::*;
@@ -159,41 +156,41 @@ impl Codex {
         Ok(Invocation { binary: self.binary.clone(), args, env, stdin: prompt, scratch })
     }
 
-    /// Ask `codex app-server` for the account's rate limits; costs no model call.
-    async fn read_rate_limits(&self) -> Result<Value, ProviderError> {
+    /// One request to `codex app-server`; costs no model call.
+    async fn app_server(&self, method: &str, params: Value) -> Result<Value, ProviderError> {
         let scratch = Scratch::create(&self.workdir)?;
+        let hello = json!({"method": "initialize", "id": 1, "params": {"clientInfo": {"name": "helios", "version": crate::VERSION}}});
+        let requests = [hello, json!({"method": "initialized"}), json!({"method": method, "id": 2, "params": params})];
         let env = self.environment(&scratch);
-        let mut command = tokio::process::Command::new(&self.binary);
-        command
-            .arg("app-server")
-            .env_clear()
-            .envs(cli::environment(&env, |name| std::env::var(name).ok()))
-            .current_dir(scratch.work())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        let fail = |what: &str| ProviderError::new(ProviderErrorKind::Server, format!("codex app-server: {what}"));
-        let mut child = command.spawn().map_err(|e| fail(&e.to_string()))?;
-        let mut input = child.stdin.take().ok_or_else(|| fail("no input pipe"))?;
-        let mut lines = BufReader::new(child.stdout.take().ok_or_else(|| fail("no output pipe"))?).lines();
-        let exchange = async {
-            let hello = json!({"method": "initialize", "id": 1, "params": {"clientInfo": {"name": "helios", "version": crate::VERSION}}});
-            let requests =
-                [hello, json!({"method": "initialized"}), json!({"method": "account/rateLimits/read", "id": 2})];
-            for request in requests {
-                input.write_all(format!("{request}\n").as_bytes()).await.map_err(|e| fail(&e.to_string()))?;
-            }
-            while let Ok(Some(line)) = lines.next_line().await {
-                let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
-                if message.get("id") == Some(&json!(2)) {
-                    return Ok(message);
-                }
-            }
-            Err(fail("no answer"))
-        };
-        tokio::time::timeout(Duration::from_secs(30), exchange).await.map_err(|_| fail("timed out"))?
+        let answer =
+            cli::ask(&self.binary, &["app-server"], &env, &scratch, &requests, |m| m.get("id") == Some(&json!(2)))
+                .await?;
+        if let Some(message) = answer.pointer("/error/message").and_then(Value::as_str) {
+            return Err(ProviderError::new(ProviderErrorKind::Server, format!("Codex {method}: {message}")));
+        }
+        Ok(answer)
     }
+}
+
+/// One page of `model/list`: the models Codex shows in its own picker, and the next cursor.
+pub fn parse_models(message: &Value) -> Result<(Vec<DiscoveredModel>, Option<String>), ProviderError> {
+    let data = message
+        .pointer("/result/data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ProviderError::protocol("Codex returned no model list"))?;
+    let models = data
+        .iter()
+        .filter(|m| !m["hidden"].as_bool().unwrap_or(false))
+        .filter_map(|m| {
+            let id = m["model"].as_str()?;
+            Some(DiscoveredModel {
+                model_id: id.to_string(),
+                display_name: m["displayName"].as_str().unwrap_or(id).to_string(),
+                context_window: None,
+            })
+        })
+        .collect();
+    Ok((models, message.pointer("/result/nextCursor").and_then(Value::as_str).map(String::from)))
 }
 
 /// The 5-hour (`primary`) and weekly (`secondary`) windows.
@@ -214,6 +211,7 @@ pub fn parse_rate_limits(message: &Value) -> Option<QuotaSnapshot> {
         weekly_used_pct,
         weekly_resets_at,
         credits_remaining: None,
+        billing_mode: None,
     })
 }
 
@@ -224,7 +222,18 @@ impl LlmProvider for Codex {
     }
 
     async fn list_models(&self) -> Result<Vec<DiscoveredModel>, ProviderError> {
-        Ok(suggested(self.descriptor()))
+        let mut models = Vec::new();
+        let mut cursor: Option<String> = None;
+        // The bound only stops a cursor that never ends.
+        for _ in 0..10 {
+            let (page, next) = parse_models(&self.app_server("model/list", json!({ "cursor": cursor })).await?)?;
+            models.extend(page);
+            cursor = next;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(models)
     }
 
     async fn chat(&self, call: ChatCall, cancel: CancellationToken) -> Result<ChatStream, ProviderError> {
@@ -233,7 +242,7 @@ impl LlmProvider for Codex {
     }
 
     async fn quota(&self) -> Result<Option<QuotaSnapshot>, ProviderError> {
-        Ok(parse_rate_limits(&self.read_rate_limits().await?))
+        Ok(parse_rate_limits(&self.app_server("account/rateLimits/read", Value::Null).await?))
     }
 
     async fn test(&self) -> Result<TestReport, ProviderError> {

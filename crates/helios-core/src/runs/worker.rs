@@ -45,7 +45,10 @@ impl RunContext {
         cancel: CancellationToken,
     ) -> Result<(String, Vec<String>), String> {
         let text = |e: crate::Error| trace.redactor.text(&e.to_string());
-        let (model, reason) = self.model_for(agent).await.map_err(|e| format!("{}: {}", e.code(), text(e)))?;
+        let (model, reason) = self
+            .model_for(agent.requires_uncensored, false, None)
+            .await
+            .map_err(|e| format!("{}: {}", e.code(), text(e)))?;
         trace.decision("model_selected", json!({ "step": agent.step, "model": model.label(), "reason": reason }));
         self.app.store.start_run_agent(agent_id, model.model.id, &model.label()).await.map_err(text)?;
 

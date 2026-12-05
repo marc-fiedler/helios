@@ -1,7 +1,7 @@
 <!-- @ai-purpose: One provider: settings summary, models table, destructive delete. -->
 <script setup>
 import { computed, onMounted, ref } from 'vue';
-import { PhDownloadSimple, PhPencilSimple, PhPlugsConnected, PhPlus, PhTrash } from '@phosphor-icons/vue';
+import { PhDownloadSimple, PhPause, PhPencilSimple, PhPlay, PhPlugsConnected, PhPlus, PhTrash } from '@phosphor-icons/vue';
 import { toast } from 'vue-sonner';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import DiscoverDialog from '@/components/DiscoverDialog.vue';
@@ -74,6 +74,16 @@ async function test() {
 function openModel(model) {
   modelTarget.value = model;
   modelOpen.value = true;
+}
+
+async function toggleSuspended(model) {
+  try {
+    await api.updateModel(props.id, model.id, { enabled: !model.enabled });
+    toast.success(model.enabled ? 'Model suspended' : 'Model resumed');
+    await load();
+  } catch (e) {
+    toast.error(e.message);
+  }
 }
 
 function askRemove(model) {
@@ -153,7 +163,7 @@ async function remove() {
               <TableHead>Name</TableHead>
               <TableHead>Model id</TableHead>
               <TableHead>Flags</TableHead>
-              <TableHead class="w-24 text-right">Actions</TableHead>
+              <TableHead class="w-32 text-right">Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -163,11 +173,14 @@ async function remove() {
               <TableCell>
                 <div class="flex gap-1.5">
                   <Badge :variant="m.censored ? 'outline' : 'accent'">{{ m.censored ? 'censored' : 'uncensored' }}</Badge>
-                  <Badge v-if="!m.enabled" variant="warning">disabled</Badge>
+                  <Badge v-if="!m.enabled" variant="warning">suspended</Badge>
                 </div>
               </TableCell>
               <TableCell class="text-right">
                 <Button variant="ghost" size="icon-xs" title="Edit" @click="openModel(m)"><PhPencilSimple :size="13" weight="bold" /></Button>
+                <Button variant="ghost" size="icon-xs" :title="m.enabled ? 'Suspend' : 'Resume'" @click="toggleSuspended(m)">
+                  <component :is="m.enabled ? PhPause : PhPlay" :size="13" weight="bold" />
+                </Button>
                 <Button variant="ghost" size="icon-xs" title="Remove" class="text-destructive-text" @click="askRemove(m)"><PhTrash :size="13" weight="bold" /></Button>
               </TableCell>
             </TableRow>
@@ -229,7 +242,7 @@ async function remove() {
 
       <ProviderDialog v-model:open="editing" :kinds="kinds" :provider="provider" @saved="load" />
       <DiscoverDialog v-model:open="discoverOpen" :provider-id="id" @saved="load" />
-      <ModelDialog v-model:open="modelOpen" :provider-id="id" :model="modelTarget" :suggestions="descriptor?.suggested_models" @saved="load" />
+      <ModelDialog v-model:open="modelOpen" :provider-id="id" :model="modelTarget" :listing="descriptor?.capabilities.model_listing" @saved="load" />
       <ConfirmDialog v-model:open="removeOpen" title="Remove model?" :text="`${removeTarget?.display_name} will no longer be selectable.`" action="Remove" @confirm="removeModel" />
       <ConfirmDialog v-model:open="deleteOpen" title="Delete provider?" :text="`${provider.name}, its models and credentials are deleted. This cannot be undone.`" @confirm="remove" />
     </template>

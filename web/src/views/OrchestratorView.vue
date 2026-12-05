@@ -15,7 +15,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { api } from '@/lib/api';
 import { NAV } from '@/nav';
 
-const empty = () => ({ orchestrator_model_id: '', system_prompt: '', worker_model_id: '', uncensored_model_id: '', protocol_skill: '' });
+const empty = () => ({ orchestrator_model_id: '', system_prompt: '', protocol_skill: '' });
 
 const form = reactive(empty());
 const saved = ref(JSON.stringify(empty()));
@@ -56,8 +56,6 @@ async function save() {
       await api.saveOrchestrator({
         orchestrator_model_id: form.orchestrator_model_id,
         system_prompt: form.system_prompt,
-        worker_model_id: form.worker_model_id || null,
-        uncensored_model_id: form.uncensored_model_id || null,
         protocol_skill: form.protocol_skill || null,
       }),
     );
@@ -110,15 +108,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       <Card>
         <CardContent class="space-y-4">
           <h2 class="font-semibold">Workers</h2>
-          <div class="space-y-1.5">
-            <Label>Worker model</Label>
-            <ModelPicker v-model="form.worker_model_id" :providers="providers" none="Same as orchestrator" />
-          </div>
-          <div class="space-y-1.5">
-            <Label>Uncensored model</Label>
-            <ModelPicker v-model="form.uncensored_model_id" :providers="providers" none="None" :filter="(m) => !m.censored" />
-            <p class="text-xs text-muted-foreground">Only models marked uncensored are listed.</p>
-          </div>
+          <p class="text-xs text-muted-foreground">Workers use any model that is not suspended, on a provider with credits or usage left. The models take turns.</p>
           <div class="space-y-1.5">
             <Label for="protocol-skill">Protocol Skill</Label>
             <Input id="protocol-skill" v-model="form.protocol_skill" placeholder="Name of a Gravity Skill (empty = built-in protocol)" />

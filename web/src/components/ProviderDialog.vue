@@ -91,7 +91,7 @@ async function save() {
           <Select v-if="field.options.length" :model-value="form.config[field.name] ?? field.default" @update:model-value="form.config[field.name] = $event">
             <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem v-for="o in field.options" :key="o" :value="o">{{ o }}</SelectItem>
+              <SelectItem v-for="o in field.options" :key="o" :value="o">{{ o === 'none' ? 'None' : o }}</SelectItem>
             </SelectContent>
           </Select>
           <Input

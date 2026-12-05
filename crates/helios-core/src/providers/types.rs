@@ -254,16 +254,23 @@ pub struct QuotaSnapshot {
     pub session_resets_at: Option<DateTime<Utc>>,
     pub weekly_used_pct: Option<f32>,
     pub weekly_resets_at: Option<DateTime<Utc>>,
+    /// USD.
     pub credits_remaining: Option<f64>,
+    /// `prepaid` accounts stop at a zero balance; `postpaid` ones are billed beyond it.
+    #[serde(default)]
+    pub billing_mode: Option<String>,
 }
 
 impl QuotaSnapshot {
-    /// A window is fully used and has not reset yet.
+    /// A window is fully used and has not reset yet, or prepaid credits are spent.
     pub fn exhausted(&self, now: DateTime<Utc>) -> bool {
         let full = |pct: Option<f32>, resets: Option<DateTime<Utc>>| {
             pct.is_some_and(|p| p >= 100.0) && resets.is_some_and(|r| r > now)
         };
-        full(self.session_used_pct, self.session_resets_at) || full(self.weekly_used_pct, self.weekly_resets_at)
+        let spent = self.billing_mode.as_deref() == Some("prepaid") && self.credits_remaining.is_some_and(|c| c <= 0.0);
+        spent
+            || full(self.session_used_pct, self.session_resets_at)
+            || full(self.weekly_used_pct, self.weekly_resets_at)
     }
 }
 

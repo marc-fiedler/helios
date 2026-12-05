@@ -17,8 +17,16 @@ use crate::providers::{ChatCall, Message, Role};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum Stage {
-    Simple { agent_id: Uuid, agent: Box<PlanAgent> },
-    Synthesis { completed_with_errors: bool },
+    Simple {
+        agent_id: Uuid,
+        agent: Box<PlanAgent>,
+        /// The model that asked for the tools; it continues if it is still available.
+        #[serde(default)]
+        model_id: Option<Uuid>,
+    },
+    Synthesis {
+        completed_with_errors: bool,
+    },
 }
 
 /// Everything needed to continue; stored in `runs.suspended`.
@@ -58,10 +66,15 @@ impl Suspended {
 }
 
 impl RunContext {
+    /// Whether a user-facing call of this request has client functions to offer.
+    pub(crate) fn has_client_tools(&self) -> bool {
+        !self.request.tools.is_empty() && self.request.tool_choice.as_ref().and_then(Value::as_str) != Some("none")
+    }
+
     /// Offer the client's tools to a user-facing call, when the model can ask for functions.
     pub(crate) fn offer_client_tools(&self, call: &mut ChatCall, supported: bool) -> Vec<String> {
         let choice = self.request.tool_choice.as_ref();
-        if self.request.tools.is_empty() || choice.and_then(Value::as_str) == Some("none") {
+        if !self.has_client_tools() {
             return Vec::new();
         }
         if !supported {

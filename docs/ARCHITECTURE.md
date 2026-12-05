@@ -192,7 +192,7 @@ erDiagram
     PROVIDERS ||--o{ PROVIDER_MODELS : offers
     PROVIDERS ||--o{ QUOTA_SNAPSHOTS : reports
     PROVIDER_MODELS ||--o{ LLM_CALLS : "used by"
-    ORCHESTRATOR_SETTINGS }o--|| PROVIDER_MODELS : "orchestrator / worker / uncensored"
+    ORCHESTRATOR_SETTINGS }o--|| PROVIDER_MODELS : "orchestrator"
     PROJECTS ||--o{ CHATS : groups
     CHATS ||--o{ MESSAGES : contains
     CHATS ||--o{ RUNS : starts
@@ -224,8 +224,6 @@ erDiagram
         int id PK "always 1"
         uuid orchestrator_model_id FK
         text system_prompt
-        uuid worker_model_id FK "nullable = orchestrator model"
-        uuid uncensored_model_id FK "nullable"
         text protocol_skill "nullable Gravity Skill name"
         timestamptz updated_at
     }
@@ -315,6 +313,7 @@ erDiagram
         real weekly_used_pct
         timestamptz weekly_resets_at
         numeric credits_remaining
+        text billing_mode "prepaid | postpaid"
         jsonb raw
     }
 ```
@@ -428,7 +427,7 @@ flowchart LR
     rail["Right nav rail<br/>(logo toggles labels)"]
     rail --> dash["Dashboard<br/>usage · top agents/models · tokens · tok/s"]
     rail --> prov["Providers<br/>list · add/edit · models · censored flag · stats"]
-    rail --> orch["Orchestrator<br/>provider · model · system prompt · worker/uncensored models"]
+    rail --> orch["Orchestrator<br/>provider · model · system prompt · protocol skill"]
     rail --> tr["Traces<br/>filter by user/project/chat → run waterfall"]
     rail --> docs["API docs<br/>(Swagger UI link)"]
     prov --> pdet["Provider detail<br/>quota · 24h/7d tokens · calls"]

@@ -14,6 +14,7 @@ use crate::error::Result;
 use crate::providers::registry::{QuotaKind, descriptor};
 use crate::providers::{ProviderKind, QuotaSnapshot};
 use crate::store::calls::QuotaRow;
+use crate::store::providers::ProviderRow;
 use crate::store::stats::{NamedTokensRow, UsageRow};
 use crate::traces::CallTrace;
 
@@ -107,6 +108,8 @@ pub struct ProviderSummary {
     pub usage: ProviderUsage,
     /// `null` until a snapshot exists ("unknown").
     pub quota: Option<QuotaView>,
+    /// Why the last attempt to read the quota failed.
+    pub quota_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -127,7 +130,8 @@ impl Helios {
         let quota_kind = descriptor(kind).capabilities.quota;
         let quota = self.store.latest_quota(id).await?.map(|row| quota_view(&row, self.config.quota_poll, Utc::now()));
         let usage = usage.iter().find(|u| u.provider_id == id).cloned().unwrap_or_default().into();
-        Ok(ProviderSummary { provider_id: id, name, kind, quota_kind, usage, quota })
+        let quota_error = self.quota_errors.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
+        Ok(ProviderSummary { provider_id: id, name, kind, quota_kind, usage, quota, quota_error })
     }
 
     /// Usage and quota of every provider (the Providers page cards).
@@ -171,20 +175,33 @@ impl Helios {
             }
         };
         for row in providers.into_iter().filter(|p| p.enabled) {
-            let Ok(instance) = self.provider_instance(&row) else { continue };
-            if instance.descriptor().capabilities.quota == QuotaKind::None {
-                continue;
-            }
-            match instance.quota().await {
-                Ok(Some(snapshot)) => {
-                    if let Err(e) = self.store.insert_quota(row.id, &snapshot).await {
-                        tracing::warn!(error = %e, "could not store the quota snapshot");
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => tracing::debug!(provider = %row.name, error = %e, "quota not available"),
-            }
+            self.poll_quota(&row).await;
         }
+    }
+
+    pub(crate) async fn poll_quota(&self, row: &ProviderRow) {
+        let Ok(instance) = self.provider_instance(row) else { return };
+        if instance.descriptor().capabilities.quota == QuotaKind::None {
+            return;
+        }
+        let error = match instance.quota().await {
+            Ok(Some(snapshot)) => {
+                if let Err(e) = self.store.insert_quota(row.id, &snapshot).await {
+                    tracing::warn!(error = %e, "could not store the quota snapshot");
+                }
+                None
+            }
+            Ok(None) => None,
+            Err(e) => {
+                tracing::warn!(provider = %row.name, error = %e, "quota not available");
+                Some(e.message)
+            }
+        };
+        let mut errors = self.quota_errors.lock().unwrap_or_else(|e| e.into_inner());
+        match error {
+            Some(error) => errors.insert(row.id, error),
+            None => errors.remove(&row.id),
+        };
     }
 
     /// Background upkeep of a serving process, until `stop` fires.

@@ -9,12 +9,10 @@ and has the orchestrator summarise the result in the voice of the Gravity Agent 
 |---|---|---|
 | `orchestrator_model_id` | yes | a `provider_models` row; provider + model in one pick (the SPA shows provider first, then its models) |
 | `system_prompt` | yes | the orchestrator's own instructions (policy, house rules). Not the persona — the persona comes from the Gravity Agent |
-| `worker_model_id` | no | model for workers; empty = orchestrator model |
-| `uncensored_model_id` | no | model for workers with `requires_uncensored: true`; must have `censored = false` |
 | `protocol_skill` | no | name of a Gravity Skill that holds the planning protocol (§3); empty = built-in protocol |
 
 Until settings are saved, `/v1/chat/completions` returns 503 `not_configured`. Saving validates that
-the referenced models exist, are enabled, and that `uncensored_model_id` really is uncensored.
+the model exists and is not suspended. There is no worker model setting (§5).
 
 ## 2. Run state machine
 
@@ -133,7 +131,7 @@ The brief's shape, with names made consistent (see the decision log in `CLAUDE.m
 | `agents[].step` | integer | unique, 1..n |
 | `agents[].role` | string | short slug, shown in traces |
 | `agents[].wait_for_agent` | integer[] | aliases accepted: `depends_on`, `waits_for_agents` |
-| `agents[].requires_uncensored` | bool | routes to the uncensored model |
+| `agents[].requires_uncensored` | bool | only models marked uncensored are candidates |
 | `agents[].blocks_task_completion` | bool | default `false`; ≥ 1 agent must be `true` |
 | `agents[].system_prompt` | string | non-empty, ≤ 20 000 chars |
 | `agents[].allowed_tools` | string[] | each ∈ `discovered_tools[].name`; client tool names allowed later (see CHAT_API §7) |
@@ -158,7 +156,7 @@ flowchart TD
     r6 -- no --> err
     r6 -- yes --> r7{"≥ 1 blocks_task_completion<br/>SIMPLE ⇒ 1 agent"}
     r7 -- no --> err
-    r7 -- yes --> r8{"requires_uncensored ⇒<br/>uncensored model configured"}
+    r7 -- yes --> r8{"requires_uncensored ⇒<br/>an uncensored model is available (§5)"}
     r8 -- no --> fail["fail run:<br/>no_uncensored_model"]
     r8 -- yes --> ok["plan accepted"]
     err["collect ALL errors"] --> rep{"repairs left?"}
@@ -179,21 +177,33 @@ response schema together with tools (HTTP 400), the call is repeated without the
 
 ## 5. Model selection per agent
 
+Nobody configures a worker model. Every model of every provider is a candidate while it is
+**available**: the provider is enabled, the model is not suspended (`enabled = false`), and the
+provider has credits or usage left. "Used up" is decided per provider from its latest quota
+snapshot: a usage window at 100 % that has not reset, or a **prepaid** credit balance of 0.
+An unknown quota counts as available.
+
 ```mermaid
 flowchart TD
-    a["agent"] --> u{"requires_uncensored?"}
-    u -- yes --> um["uncensored_model_id"]
-    u -- no --> w{"worker_model_id set?"}
-    w -- yes --> wm["worker_model_id"]
-    w -- no --> om["orchestrator_model_id"]
-    um --> q{"provider quota<br/>exhausted?"}
-    wm --> q
-    om --> q
-    q -- no --> use["use it"]
-    q -- yes --> f["fail agent: rate_limited<br/>(no silent fallback to a censored model)"]
+    pool["models of enabled providers,<br/>not suspended"] --> u{"requires_uncensored?"}
+    u -- yes --> only["keep censored = false"]
+    u -- no --> q
+    only --> q{"provider has credits<br/>or usage left?"}
+    q -- "none left" --> f["fail agent: rate_limited"]
+    q --> tools{"client offers functions?"}
+    tools -- yes --> prefer["prefer providers with<br/>function calling"]
+    tools -- no --> turn
+    prefer --> turn["least recently used model;<br/>tie: orchestrator model first"]
 ```
 
-Every choice is a `decision.model_selected` trace event with the reason.
+- No uncensored model at all → `no_uncensored_model`. A censored model never stands in.
+- The turn order lives in the process, so a restart begins with the orchestrator model again.
+- An agent that waits for client tool results resumes on the same model while it is available.
+- A failing call is not retried on another model: suspend a model whose endpoint is down.
+- Planning, acknowledgement, synthesis and control turns always use the orchestrator model.
+
+Every choice is a `decision.model_selected` trace event with the reason (`uncensored`, `rotation`,
+`resumed`).
 
 ## 6. Execution
 

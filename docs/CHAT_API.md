@@ -226,7 +226,7 @@ OpenAI error shape on `/v1`:
 | 409 | `run_conflict` | tool results for a run that is not waiting for them |
 | 429 | `rate_limited` | provider quota or credits exhausted, or the caller has `HELIOS_MAX_RUNS_PER_USER` runs working |
 | 502 | `upstream_error` / `invalid_plan` | provider/Gravity/MCP failure after retries; no valid plan after repair |
-| 503 | `not_configured` / `no_uncensored_model` | no orchestrator model saved yet, or shutting down; the plan needs an uncensored model that is not configured |
+| 503 | `not_configured` / `no_uncensored_model` | no orchestrator model saved yet, or shutting down; the plan needs an uncensored model and no unsuspended model is marked uncensored |
 | 504 | `timeout` | run timeout |
 
 Once a stream has started the HTTP status is already 200, so an error arrives as one SSE event

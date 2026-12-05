@@ -114,7 +114,27 @@ impl LlmProvider for ClaudeCode {
     }
 
     async fn list_models(&self) -> Result<Vec<DiscoveredModel>, ProviderError> {
-        Ok(suggested(self.descriptor()))
+        // The CLI has no listing command; the SDK handshake reports the account's models without
+        // a model call.
+        let scratch = Scratch::create(&self.workdir)?;
+        let args = [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--no-session-persistence",
+        ];
+        let request = json!({"type": "control_request", "request_id": "models", "request": {"subtype": "initialize"}});
+        let answer =
+            cli::ask(&self.binary, &args, &self.env, &scratch, &[request], |m| m["type"] == "control_response").await?;
+        parse_models(&answer)
     }
 
     async fn chat(&self, call: ChatCall, cancel: CancellationToken) -> Result<ChatStream, ProviderError> {
@@ -128,12 +148,26 @@ impl LlmProvider for ClaudeCode {
     }
 }
 
-pub(crate) fn suggested(descriptor: &ProviderKindDescriptor) -> Vec<DiscoveredModel> {
-    descriptor
-        .suggested_models
-        .iter()
-        .map(|id| DiscoveredModel { model_id: id.to_string(), display_name: id.to_string(), context_window: None })
-        .collect()
+/// The models in the answer to the `initialize` control request, under their full ids so a stored
+/// model does not move when an alias such as `opus` does.
+pub fn parse_models(message: &Value) -> Result<Vec<DiscoveredModel>, ProviderError> {
+    let listed = message
+        .pointer("/response/response/models")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ProviderError::protocol("Claude Code returned no model list; update the CLI"))?;
+    let mut models: Vec<DiscoveredModel> = Vec::new();
+    // `default` repeats one of the others; it only counts when nothing else names its model.
+    let (default, named): (Vec<&Value>, Vec<&Value>) = listed.iter().partition(|m| m["value"] == "default");
+    for (entry, is_default) in named.into_iter().map(|m| (m, false)).chain(default.into_iter().map(|m| (m, true))) {
+        let resolved = entry["resolvedModel"].as_str();
+        let Some(id) = resolved.or(entry["value"].as_str().filter(|_| !is_default)) else { continue };
+        if models.iter().any(|m| m.model_id == id) {
+            continue;
+        }
+        let name = entry["displayName"].as_str().filter(|_| !is_default).unwrap_or(id);
+        models.push(DiscoveredModel { model_id: id.to_string(), display_name: name.to_string(), context_window: None });
+    }
+    Ok(models)
 }
 
 /// A trivial prompt with the CLI's default model.
@@ -258,6 +292,7 @@ impl LineParser for Parser {
                         weekly_used_pct,
                         weekly_resets_at,
                         credits_remaining: None,
+                        billing_mode: None,
                     }));
                 }
             }

@@ -38,6 +38,7 @@ pub struct QuotaRow {
     pub weekly_used_pct: Option<f32>,
     pub weekly_resets_at: Option<DateTime<Utc>>,
     pub credits_remaining: Option<f64>,
+    pub billing_mode: Option<String>,
 }
 
 impl QuotaRow {
@@ -48,6 +49,7 @@ impl QuotaRow {
             weekly_used_pct: self.weekly_used_pct,
             weekly_resets_at: self.weekly_resets_at,
             credits_remaining: self.credits_remaining,
+            billing_mode: self.billing_mode.clone(),
         }
     }
 }
@@ -101,7 +103,7 @@ impl Store {
     pub async fn latest_quota(&self, provider_id: Uuid) -> Result<Option<QuotaRow>> {
         Ok(sqlx::query_as(
             "SELECT provider_id, taken_at, session_used_pct, session_resets_at, weekly_used_pct, weekly_resets_at, \
-             credits_remaining FROM quota_snapshots WHERE provider_id = $1 ORDER BY taken_at DESC LIMIT 1",
+             credits_remaining, billing_mode FROM quota_snapshots WHERE provider_id = $1 ORDER BY taken_at DESC LIMIT 1",
         )
         .bind(provider_id)
         .fetch_optional(self.pool())
@@ -132,8 +134,8 @@ impl Store {
     pub async fn insert_quota(&self, provider_id: Uuid, q: &QuotaSnapshot) -> Result<()> {
         sqlx::query(
             "INSERT INTO quota_snapshots (provider_id, session_used_pct, session_resets_at, weekly_used_pct, \
-             weekly_resets_at, credits_remaining, raw) \
-             SELECT id, $2, $3, $4, $5, $6, $7 FROM providers WHERE id = $1",
+             weekly_resets_at, credits_remaining, raw, billing_mode) \
+             SELECT id, $2, $3, $4, $5, $6, $7, $8 FROM providers WHERE id = $1",
         )
         .bind(provider_id)
         .bind(q.session_used_pct)
@@ -142,6 +144,7 @@ impl Store {
         .bind(q.weekly_resets_at)
         .bind(q.credits_remaining)
         .bind(sqlx::types::Json(q))
+        .bind(&q.billing_mode)
         .execute(self.pool())
         .await?;
         Ok(())

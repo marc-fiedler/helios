@@ -130,7 +130,6 @@ surface `/v1`, admin surface `/api/v1`) ← `crates/helios-server` (the `helios`
 | 2026-12-04 | Runs are background tasks decoupled from HTTP; requests subscribe to run events | status/stop questions must work while a run is active; dropped connections must not lose work |
 | 2026-12-04 | Plan schema keeps the brief's `wait_for_agent`, adds `blocks_task_completion`; accepts `depends_on` / `waits_for_agents` as aliases | the brief's rules and example used different names |
 | 2026-12-04 | Orchestrator protocol text optionally loaded from a Gravity Skill, built-in fallback; enforcement always in code | answers the brief's "Skill instead of system prompt?" — editable without a release, safe without it |
-| 2026-12-04 | Worker model = orchestrator model unless settings name a worker model; `requires_uncensored` picks the configured uncensored model | brief only defines the orchestrator model and a censored flag |
 | 2026-12-04 | stdio MCP servers off by default; Nebula placeholders resolved from `HELIOS_NEBULA__<TOOL>__<KEY>` env vars until a Nebula client exists | catalog content must not equal remote code execution |
 | 2026-12-04 | Admin surface (`/api/v1`, SPA) guarded by `HELIOS_ADMIN_TOKEN`; open when empty (local dev) | it stores provider credentials; the brief defines no admin auth |
 | 2026-12-04 | Provider credentials AES-256-GCM encrypted in PostgreSQL, write-only over the API | credentials must be "addable and savable", never readable back |
@@ -150,7 +149,11 @@ surface `/v1`, admin surface `/api/v1`) ← `crates/helios-server` (the `helios`
 | 2026-12-05 | No `NebulaSecretResolver` yet | spike S4: mapping and trust model need an owner's decision |
 | 2026-12-05 | Stored messages, titles, plans, answers and suspended state are redacted (hashes are of the original); `rmcp` logging is capped at `warn` | the redaction audit found vault values in titles and, at debug level, tool arguments in logs |
 | 2026-12-05 | Added `DELETE /api/v1/orchestrator`, `HELIOS_MAX_RUNS_PER_USER` (3) and the run endpoints' own auth | reset for the smoke test; hardening; CHAT_API §6 needs callers to see their runs |
-| 2026-12-05 | Quotas: Claude from its calls, Codex polled through `codex app-server`, Hugging Face "unknown" | spikes S1–S3 |
+| 2026-12-05 | Quotas: Claude from its calls, Codex polled through `codex app-server` (Hugging Face: see the billing API row below) | spikes S1–S2 |
+| 2026-12-05 | No worker or uncensored model setting: agents get any available model of any provider (not suspended, provider has credits/usage), least recently used first. Replaces the 2026-12-04 worker model rule | the user wants no choice to make; a flag on a model must be enough |
+| 2026-12-05 | Hugging Face credits come from the Hub billing API; only a prepaid balance of 0 counts as used up | postpaid accounts are billed beyond their balance |
+| 2026-12-05 | CLI authentication `none` (default) replaces `login`: Helios passes no credentials | the two would have behaved the same |
+| 2026-12-05 | CLI providers list their real models (Codex `model/list` on `app-server`, Claude Code the SDK `initialize` request; no model call); "Add model" offers them as a dropdown. Replaces the hardcoded `suggested_models` | typed ids were error-prone and the suggestions went stale |
 
 ## Open items
 

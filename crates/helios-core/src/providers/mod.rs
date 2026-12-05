@@ -29,7 +29,7 @@ pub use types::*;
 pub trait LlmProvider: Send + Sync {
     fn descriptor(&self) -> &'static ProviderKindDescriptor;
 
-    /// Models the provider offers (kinds without model listing return the suggested names).
+    /// Models the provider offers to these credentials.
     async fn list_models(&self) -> Result<Vec<DiscoveredModel>, ProviderError>;
 
     /// Start one call. Dropping the stream or firing `cancel` aborts it.

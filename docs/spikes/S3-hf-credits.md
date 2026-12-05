@@ -1,5 +1,8 @@
 # Spike S3 — Hugging Face credit balance
 
+> **Superseded 2026-12-05:** the Hub's OpenAPI document (`huggingface.co/.well-known/openapi.json`)
+> lists `GET /api/settings/billing/credits`, now used by `providers/huggingface.rs`.
+
 Question: is there an API that returns remaining Inference Providers credits or spend for a token?
 
 Checked 2026-12-04 by web search of the Hugging Face documentation and forum (no call with a real

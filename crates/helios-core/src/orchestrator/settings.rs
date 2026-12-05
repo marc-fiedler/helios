@@ -19,12 +19,6 @@ pub struct OrchestratorUpdate {
     pub orchestrator_model_id: Uuid,
     /// Policy and house rules. The persona comes from the Gravity Agent.
     pub system_prompt: String,
-    /// Model for workers; empty = the orchestrator model.
-    #[serde(default)]
-    pub worker_model_id: Option<Uuid>,
-    /// Model for agents that require an uncensored one; must have `censored = false`.
-    #[serde(default)]
-    pub uncensored_model_id: Option<Uuid>,
     /// Name of a Gravity Skill holding the planning protocol; empty = built-in.
     #[serde(default)]
     pub protocol_skill: Option<String>,
@@ -58,16 +52,11 @@ pub struct RunSettings {
     pub system_prompt: String,
     pub protocol_skill: Option<String>,
     pub orchestrator: ResolvedModel,
-    /// `None` = workers use the orchestrator model.
-    pub worker: Option<ResolvedModel>,
-    pub uncensored: Option<ResolvedModel>,
+    /// Every model that is not suspended, of every enabled provider: the candidates for agents.
+    pub pool: Vec<ResolvedModel>,
 }
 
 impl Helios {
-    pub(crate) async fn uncensored_setting(&self) -> Result<Option<Uuid>> {
-        Ok(self.store.settings().await?.and_then(|s| s.uncensored_model_id))
-    }
-
     pub async fn orchestrator_settings(&self) -> Result<OrchestratorView> {
         let row = self.store.settings().await?;
         Ok(OrchestratorView {
@@ -76,8 +65,6 @@ impl Helios {
             settings: row.map(|r| OrchestratorUpdate {
                 orchestrator_model_id: r.orchestrator_model_id,
                 system_prompt: r.system_prompt,
-                worker_model_id: r.worker_model_id,
-                uncensored_model_id: r.uncensored_model_id,
                 protocol_skill: r.protocol_skill,
             }),
         })
@@ -108,19 +95,9 @@ impl Helios {
             return Err(Error::InvalidInput("system_prompt must be 1–100000 characters".into()));
         }
         self.resolve_model(update.orchestrator_model_id).await.map_err(invalid)?;
-        if let Some(id) = update.worker_model_id {
-            self.resolve_model(id).await.map_err(invalid)?;
-        }
-        if let Some(id) = update.uncensored_model_id
-            && self.resolve_model(id).await.map_err(invalid)?.model.censored
-        {
-            return Err(Error::InvalidInput("the uncensored model must have censored = false".into()));
-        }
         let row = SettingsRow {
             orchestrator_model_id: update.orchestrator_model_id,
             system_prompt: update.system_prompt,
-            worker_model_id: update.worker_model_id,
-            uncensored_model_id: update.uncensored_model_id,
             protocol_skill: update.protocol_skill.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
             updated_at: Utc::now(),
         };
@@ -134,21 +111,34 @@ impl Helios {
             Error::NotConfigured("no orchestrator model is configured yet (Orchestrator page)".into())
         })?;
         let orchestrator = self.resolve_model(row.orchestrator_model_id).await?;
-        let worker = match row.worker_model_id {
-            Some(id) => Some(self.resolve_model(id).await?),
-            None => None,
-        };
-        // A broken uncensored model only matters to plans that need it.
-        let uncensored = match row.uncensored_model_id {
-            Some(id) => self.resolve_model(id).await.ok().filter(|m| !m.model.censored),
-            None => None,
-        };
         Ok(RunSettings {
             system_prompt: row.system_prompt,
             protocol_skill: row.protocol_skill,
             orchestrator,
-            worker,
-            uncensored,
+            pool: self.model_pool().await?,
         })
+    }
+
+    /// A provider that cannot be built is left out rather than failing every run.
+    async fn model_pool(&self) -> Result<Vec<ResolvedModel>> {
+        let models = self.store.models().await?;
+        let mut pool = Vec::new();
+        for provider in self.store.providers().await?.into_iter().filter(|p| p.enabled) {
+            let instance = match self.provider_instance(&provider) {
+                Ok(instance) => instance,
+                Err(e) => {
+                    tracing::warn!(provider = %provider.name, error = %e, "provider left out of the model pool");
+                    continue;
+                }
+            };
+            for model in models.iter().filter(|m| m.provider_id == provider.id && m.enabled) {
+                pool.push(ResolvedModel {
+                    model: model.clone(),
+                    provider: provider.clone(),
+                    instance: instance.clone(),
+                });
+            }
+        }
+        Ok(pool)
     }
 }

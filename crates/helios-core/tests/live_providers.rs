@@ -114,3 +114,33 @@ async fn claude_code_cli_mcp() {
 async fn codex_cli_mcp() {
     cli_mcp_call(ProviderKind::CodexCli, "HELIOS_TEST_CODEX_BIN", "HELIOS_TEST_CODEX_MODEL").await;
 }
+
+/// The installed CLI reports its models; no model call.
+async fn cli_models(kind: ProviderKind, binary_var: &str) {
+    let Ok(binary) = std::env::var(binary_var) else {
+        eprintln!("skipped: set {binary_var}");
+        return;
+    };
+    let provider = DefaultFactory::new(std::env::temp_dir().join("helios-live"), 4).build(&ProviderSettings {
+        id: uuid::Uuid::new_v4(),
+        kind,
+        name: "live".into(),
+        config: BTreeMap::from([("binary".to_string(), binary)]),
+        credentials: BTreeMap::new(),
+    });
+    let models = provider.list_models().await.expect("the CLI lists its models");
+    eprintln!("{:?}", models.iter().map(|m| &m.model_id).collect::<Vec<_>>());
+    assert!(!models.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "uses the Claude CLI login: set HELIOS_TEST_CLAUDE_BIN"]
+async fn claude_code_cli_models() {
+    cli_models(ProviderKind::ClaudeCodeCli, "HELIOS_TEST_CLAUDE_BIN").await;
+}
+
+#[tokio::test]
+#[ignore = "uses the Codex CLI login: set HELIOS_TEST_CODEX_BIN"]
+async fn codex_cli_models() {
+    cli_models(ProviderKind::CodexCli, "HELIOS_TEST_CODEX_BIN").await;
+}

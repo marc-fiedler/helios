@@ -151,11 +151,6 @@ impl Store {
 
     /// Model ids the orchestrator settings point at.
     pub async fn models_in_settings(&self) -> Result<Vec<Uuid>> {
-        Ok(sqlx::query_scalar(
-            "SELECT m FROM orchestrator_settings, \
-             unnest(ARRAY[orchestrator_model_id, worker_model_id, uncensored_model_id]) AS m WHERE m IS NOT NULL",
-        )
-        .fetch_all(self.pool())
-        .await?)
+        Ok(sqlx::query_scalar("SELECT orchestrator_model_id FROM orchestrator_settings").fetch_all(self.pool()).await?)
     }
 }

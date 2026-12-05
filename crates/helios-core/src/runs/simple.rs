@@ -25,7 +25,7 @@ impl RunContext {
         }
         let mut messages = vec![Message::system(system)];
         messages.extend(self.request.history.iter().cloned());
-        self.simple_call(agent, agent_id, messages, plan.complexity.as_str()).await
+        self.simple_call(agent, agent_id, messages, plan.complexity.as_str(), None).await
     }
 
     /// The agent's user-facing conversation, new or resumed after client tool results.
@@ -35,9 +35,10 @@ impl RunContext {
         agent_id: Uuid,
         messages: Vec<Message>,
         complexity: &str,
+        pinned: Option<Uuid>,
     ) -> Result<Outcome> {
         self.status(RunStatus::ExecutingSimple).await;
-        let (model, reason) = self.model_for(agent).await?;
+        let (model, reason) = self.model_for(agent.requires_uncensored, self.has_client_tools(), pinned).await?;
         let span = self.trace.span(format!("agent {} {}", agent.step, agent.role));
         span.trace.decision("model_selected", json!({ "step": agent.step, "model": model.label(), "reason": reason }));
         let store = &self.app.store;
@@ -71,7 +72,7 @@ impl RunContext {
             Ok(outcome) => {
                 let tool_calls = outcome.completion.tool_calls;
                 let suspend = (!tool_calls.is_empty()).then(|| Suspended {
-                    stage: Stage::Simple { agent_id, agent: Box::new(agent.clone()) },
+                    stage: Stage::Simple { agent_id, agent: Box::new(agent.clone()), model_id: Some(model.model.id) },
                     complexity: complexity.to_string(),
                     messages: outcome.messages,
                     tool_call_ids: tool_calls.iter().map(|c| c.id.clone()).collect(),

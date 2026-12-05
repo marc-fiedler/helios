@@ -70,6 +70,10 @@ pub struct Helios {
     pub(crate) catalog: Arc<dyn gravity::Catalog>,
     pub(crate) providers: Arc<dyn providers::ProviderFactory>,
     pub(crate) runs: runs::RunManager,
+    /// Whose turn it is among the models.
+    pub(crate) rotation: orchestrator::select::Rotation,
+    /// Why a provider's quota could not be read at the last poll.
+    pub(crate) quota_errors: std::sync::Mutex<std::collections::HashMap<uuid::Uuid, String>>,
     pub(crate) tracer: trace::Tracer,
     pub(crate) memory: Arc<dyn memory::Memory>,
     pub(crate) memory_writer: memory::MemoryWriter,
@@ -104,6 +108,8 @@ impl Helios {
             catalog,
             providers,
             runs: Default::default(),
+            rotation: Default::default(),
+            quota_errors: Default::default(),
             tracer,
             memory,
             memory_writer,

@@ -99,7 +99,7 @@ impl TestApp {
         (status, headers, String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// Add a provider with the given models and save orchestrator settings using the first one.
+    /// Add a provider with the given models and save orchestrator settings planning with the first one.
     pub async fn configure(&self, models: &[(&str, bool)]) -> Vec<uuid::Uuid> {
         let provider = self
             .core
@@ -123,13 +123,10 @@ impl TestApp {
             };
             ids.push(self.core.add_model(provider.id, model).await.expect("model").id);
         }
-        let uncensored = ids.iter().zip(models).find(|(_, m)| !m.1).map(|(id, _)| *id);
         self.core
             .save_orchestrator_settings(OrchestratorUpdate {
                 orchestrator_model_id: ids[0],
                 system_prompt: "ORCHESTRATOR HOUSE RULES".into(),
-                worker_model_id: ids.get(1).copied().filter(|id| Some(*id) != uncensored),
-                uncensored_model_id: uncensored,
                 protocol_skill: None,
             })
             .await
@@ -137,8 +134,8 @@ impl TestApp {
         ids
     }
 
-    /// Add an uncensored model to the provider and make it the configured uncensored model.
-    pub async fn configure_more(&self, model_id: &str) {
+    /// Add an uncensored model to the provider.
+    pub async fn configure_more(&self, model_id: &str) -> uuid::Uuid {
         let provider = self.core.list_providers().await.expect("providers")[0].id;
         let model = NewModel {
             model_id: model_id.into(),
@@ -147,10 +144,7 @@ impl TestApp {
             enabled: true,
             context_window: None,
         };
-        let id = self.core.add_model(provider, model).await.expect("model").id;
-        let mut settings = self.core.orchestrator_settings().await.expect("settings").settings.expect("configured");
-        settings.uncensored_model_id = Some(id);
-        self.core.save_orchestrator_settings(settings).await.expect("settings");
+        self.core.add_model(provider, model).await.expect("model").id
     }
 
     pub async fn pool(&self) -> sqlx::PgPool {

@@ -116,8 +116,7 @@ impl Helios {
         for value in self.secret_resolver.known_values() {
             redactor.add(&value);
         }
-        let models = [Some(&settings.orchestrator), settings.worker.as_ref(), settings.uncensored.as_ref()];
-        for model in models.into_iter().flatten() {
+        for model in std::iter::once(&settings.orchestrator).chain(&settings.pool) {
             for secret in self.decrypt_credentials(&model.provider).unwrap_or_default().values() {
                 redactor.add(secret);
             }

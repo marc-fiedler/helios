@@ -81,7 +81,6 @@ pub struct ProviderKindDescriptor {
     pub description: &'static str,
     pub fields: &'static [FieldSpec],
     pub capabilities: Capabilities,
-    pub suggested_models: &'static [&'static str],
 }
 
 const fn field(name: &'static str, label: &'static str, help: &'static str) -> FieldSpec {
@@ -113,6 +112,11 @@ static DESCRIPTORS: [ProviderKindDescriptor; 4] = [
                 ..field("base_url", "Base URL", "Ends before /chat/completions, e.g. https://router.huggingface.co/v1")
             },
             FieldSpec { required: true, ..secret("token", "Access token", "Hugging Face token (hf_…)") },
+            field(
+                "billing_organization",
+                "Billing organisation",
+                "Whose credits to show; empty = the token's own account",
+            ),
         ],
         capabilities: Capabilities {
             streaming: true,
@@ -122,7 +126,6 @@ static DESCRIPTORS: [ProviderKindDescriptor; 4] = [
             runs_mcp_itself: false,
             quota: QuotaKind::Credits,
         },
-        suggested_models: &[],
     },
     ProviderKindDescriptor {
         kind: ProviderKind::GoogleAiStudio,
@@ -143,7 +146,6 @@ static DESCRIPTORS: [ProviderKindDescriptor; 4] = [
             runs_mcp_itself: false,
             quota: QuotaKind::None,
         },
-        suggested_models: &[],
     },
     ProviderKindDescriptor {
         kind: ProviderKind::ClaudeCodeCli,
@@ -152,9 +154,9 @@ static DESCRIPTORS: [ProviderKindDescriptor; 4] = [
         fields: &[
             FieldSpec { default: Some("claude"), ..field("binary", "Binary", "Name on PATH or absolute path") },
             FieldSpec {
-                default: Some("login"),
-                options: &["login", "token", "api_key"],
-                ..field("auth_mode", "Authentication", "login = the host's existing `claude` login")
+                default: Some("none"),
+                options: &["none", "token", "api_key"],
+                ..field("auth_mode", "Authentication", "None = run `claude` as it is already set up on the host")
             },
             secret("oauth_token", "OAuth token", "From `claude setup-token`; for auth mode token"),
             secret("api_key", "Anthropic API key", "For auth mode api_key (API billing)"),
@@ -164,11 +166,10 @@ static DESCRIPTORS: [ProviderKindDescriptor; 4] = [
             streaming: true,
             tool_calls: false,
             json_schema_output: true,
-            model_listing: false,
+            model_listing: true,
             runs_mcp_itself: true,
             quota: QuotaKind::Windows,
         },
-        suggested_models: &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
     },
     ProviderKindDescriptor {
         kind: ProviderKind::CodexCli,
@@ -177,9 +178,9 @@ static DESCRIPTORS: [ProviderKindDescriptor; 4] = [
         fields: &[
             FieldSpec { default: Some("codex"), ..field("binary", "Binary", "Name on PATH or absolute path") },
             FieldSpec {
-                default: Some("login"),
-                options: &["login", "api_key"],
-                ..field("auth_mode", "Authentication", "login = the host's existing `codex login`")
+                default: Some("none"),
+                options: &["none", "api_key"],
+                ..field("auth_mode", "Authentication", "None = run `codex` as it is already set up on the host")
             },
             secret("api_key", "OpenAI API key", "For auth mode api_key"),
             MAX_CONCURRENCY,
@@ -188,11 +189,10 @@ static DESCRIPTORS: [ProviderKindDescriptor; 4] = [
             streaming: true,
             tool_calls: false,
             json_schema_output: true,
-            model_listing: false,
+            model_listing: true,
             runs_mcp_itself: true,
             quota: QuotaKind::Windows,
         },
-        suggested_models: &["gpt-5-codex", "gpt-5"],
     },
 ];
 

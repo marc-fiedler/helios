@@ -197,3 +197,34 @@ fn codex_command_line_disables_local_tools_and_keeps_secrets_in_the_environment(
     assert!(schema.contains("\"additionalProperties\":false"));
     assert!(!invocation.env.contains_key("OPENAI_API_KEY"));
 }
+
+#[test]
+fn claude_models_are_listed_once_under_their_full_ids() {
+    let answer = json!({"type":"control_response","response":{"subtype":"success","response":{"models":[
+        {"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)"},
+        {"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5"},
+        {"value":"claude-sonnet-4-6","resolvedModel":"claude-sonnet-4-6","displayName":"Sonnet 4.6"}
+    ]}}});
+    let models = claude_code::parse_models(&answer).unwrap();
+    let listed: Vec<_> = models.iter().map(|m| (m.model_id.as_str(), m.display_name.as_str())).collect();
+    assert_eq!(listed, [("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-4-6", "Sonnet 4.6")]);
+
+    let only_default = json!({"response":{"response":{"models":[
+        {"value":"default","resolvedModel":"claude-x","displayName":"Default (recommended)"}
+    ]}}});
+    assert_eq!(claude_code::parse_models(&only_default).unwrap()[0].display_name, "claude-x");
+    assert!(claude_code::parse_models(&json!({"response":{"subtype":"error"}})).is_err());
+}
+
+#[test]
+fn codex_models_skip_hidden_ones_and_carry_the_cursor() {
+    let page = json!({"id":2,"result":{"data":[
+        {"model":"gpt-a","displayName":"GPT-A","hidden":false},
+        {"model":"gpt-internal","displayName":"Internal","hidden":true}
+    ],"nextCursor":"more"}});
+    let (models, cursor) = codex::parse_models(&page).unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!((models[0].model_id.as_str(), models[0].display_name.as_str()), ("gpt-a", "GPT-A"));
+    assert_eq!(cursor.as_deref(), Some("more"));
+    assert!(codex::parse_models(&json!({"id":2})).is_err());
+}

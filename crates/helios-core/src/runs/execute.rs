@@ -84,8 +84,9 @@ async fn orchestrate(run: &RunContext, deadline: Instant) -> Result<Outcome> {
     let (memory, plan) = tokio::time::timeout_at(deadline, planning).await.map_err(|_| out_of_time())??;
     let agent_ids = accept(run, &plan).await?;
     run.handle.plan_agents(plan.agents.iter().map(|a| (a.step, a.role.clone())));
-    if plan.agents.iter().any(|a| a.requires_uncensored) && run.settings.uncensored.is_none() {
-        return Err(Error::NoUncensoredModel("the plan needs an uncensored model but none is configured".into()));
+    // Fail before any agent starts, not halfway through a schedule.
+    if plan.agents.iter().any(|a| a.requires_uncensored) {
+        run.candidates(true).await?;
     }
     match plan.complexity {
         Complexity::Simple => {
@@ -103,8 +104,8 @@ async fn resume(run: &RunContext, suspended: Suspended, deadline: Instant) -> Re
     let messages = run.resumed_messages(&suspended);
     let work = async {
         match &suspended.stage {
-            Stage::Simple { agent_id, agent } => {
-                run.simple_call(agent, *agent_id, messages, &suspended.complexity).await
+            Stage::Simple { agent_id, agent, model_id } => {
+                run.simple_call(agent, *agent_id, messages, &suspended.complexity, *model_id).await
             }
             Stage::Synthesis { completed_with_errors } => {
                 run.synthesise(messages, *completed_with_errors, &suspended.complexity).await

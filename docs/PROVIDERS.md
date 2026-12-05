@@ -77,15 +77,16 @@ themselves.
 
 | Kind | `kind` | Transport | Model list | Tool loop | Quota shown |
 |---|---|---|---|---|---|
-| Hugging Face Endpoint | `huggingface` | HTTPS, OpenAI-compatible `/v1/chat/completions` | `GET {base}/v1/models` | Helios | unknown (spike S3) |
+| Hugging Face Endpoint | `huggingface` | HTTPS, OpenAI-compatible `/v1/chat/completions` | `GET {base}/v1/models` | Helios | remaining credits |
 | Google AI Studio | `google_ai_studio` | HTTPS, Gemini OpenAI-compatible endpoint | `GET /v1beta/models` | Helios | none (Helios-side usage only) |
-| Claude Code CLI | `claude_code_cli` | subprocess `claude -p … --output-format stream-json` | entered manually (suggested list) | the CLI | session % / week % + reset times (spike S1) |
-| OpenAI Codex CLI | `codex_cli` | subprocess `codex exec --json` | entered manually (suggested list) | the CLI | session % / week % + reset times (spike S2) |
+| Claude Code CLI | `claude_code_cli` | subprocess `claude -p … --output-format stream-json` | asked from the CLI | the CLI | session % / week % + reset times (spike S1) |
+| OpenAI Codex CLI | `codex_cli` | subprocess `codex exec --json` | asked from the CLI | the CLI | session % / week % + reset times (spike S2) |
 
 ### 2.1 Hugging Face Endpoint (`huggingface`)
 
 | Field | Secret | Notes |
 |---|---|---|
+| `billing_organization` | no | organisation whose credits to show; empty = the token's account |
 | `base_url` | no | a dedicated Inference Endpoint URL (TGI/vLLM) **or** the Inference Providers router `https://router.huggingface.co/v1` |
 | `token` | yes | HF access token (`hf_…`) |
 
@@ -108,7 +109,7 @@ themselves.
 | Field | Secret | Notes |
 |---|---|---|
 | `binary` | no | default `claude` (on `PATH`) |
-| `auth_mode` | no | `login` (host's existing `claude` login / subscription) or `token` |
+| `auth_mode` | no | `none` (default: Helios passes no credentials, `claude` uses what is set up on the host), `token` or `api_key` |
 | `oauth_token` | yes | when `auth_mode = token`: value from `claude setup-token`, passed as `CLAUDE_CODE_OAUTH_TOKEN` |
 | `api_key` | yes | alternative: `ANTHROPIC_API_KEY` (API billing instead of subscription) |
 
@@ -119,16 +120,18 @@ stream-json`, **all built-in tools off** (`--tools ""`), only the granted MCP se
 stdin, one fresh scratch directory per call under `HELIOS_CLI_WORKDIR`.
 
 - Text → `TextDelta`, the final `result` → `Usage`, `rate_limit_event` → `Quota`.
-- Suggested models: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-2`
-  (aliases `opus`, `sonnet`, `haiku` also work). Verify the flag set against the installed CLI version
-  in spike S1 — CLI flags change between releases; the runner must log the CLI version per call.
+- Model list: the CLI has no listing command, so Helios sends the Agent SDK's `initialize` control
+  request over `--input-format stream-json` (no model call) and reads `models`. Entries are stored
+  under their full id (`resolvedModel`), so a model does not move when an alias like `opus` does.
+- Verify the flag set against the installed CLI version in spike S1: CLI flags and the handshake
+  change between releases; the runner must log the CLI version per call.
 
 ### 2.4 OpenAI Codex CLI (`codex_cli`)
 
 | Field | Secret | Notes |
 |---|---|---|
 | `binary` | no | default `codex` |
-| `auth_mode` | no | `login` (host's `codex login`, ChatGPT plan) or `api_key` |
+| `auth_mode` | no | `none` (default: Helios passes no credentials, `codex` uses what is set up on the host) or `api_key` |
 | `api_key` | yes | `OPENAI_API_KEY` when `auth_mode = api_key` |
 
 The command line and findings are in [spikes/S2-codex.md](spikes/S2-codex.md): `codex exec --json`
@@ -162,11 +165,13 @@ flowchart LR
 | `model_id` | the provider's identifier, sent verbatim |
 | `display_name` | shown in the SPA and traces |
 | `censored` | **default `true`**; set to `false` only for models known to answer without safety refusals. Only `censored = false` models can serve `requires_uncensored` agents |
-| `enabled` | disabled models are hidden from pickers and refused at run time |
+| `enabled` | `false` = suspended (pause button on the provider page): kept, but never used. The orchestrator model cannot be suspended |
 
 Model discovery (`POST /api/v1/providers/{id}/models/discover`) returns the provider's list; the
-operator ticks which to add and sets each one's censored flag in the same dialog. Models can also be
-added by hand (CLI kinds, or an id the list doesn't show).
+operator ticks which to add and sets each one's censored flag in the same dialog. "Add model" offers
+the same list as a dropdown (lists over 50 entries become type-ahead suggestions); an id the list
+doesn't show can still be typed. The CLI kinds ask the installed CLI: Claude Code as in §2.3, Codex
+with `model/list` on `codex app-server` (hidden models left out).
 
 ## 4. Credentials
 
@@ -220,7 +225,7 @@ Per kind:
 |---|---|---|
 | `claude_code_cli` | `session_used_pct`, `session_resets_at`, `weekly_used_pct`, `weekly_resets_at` | from CLI output during calls only (no free probe exists) |
 | `codex_cli` | same four fields | polled through `codex app-server` (`account/rateLimits/read`, no model call) |
-| `huggingface` | `credits_remaining` | no API found (spike S3): always "unknown"; a `402` is `rate_limited` |
+| `huggingface` | `credits_remaining` (USD), `billing_mode` | `GET huggingface.co/api/settings/billing/credits` (or `/api/organizations/{org}/billing/credits`) with the provider's token, only for Hugging Face base URLs; polled and read when the provider is saved |
 | `google_ai_studio` | none | AI Studio has no quota API; the card shows Helios-side usage only |
 
 When a snapshot is older than two poll intervals, the UI shows it greyed with its age — stale data
@@ -233,7 +238,7 @@ is never presented as current.
              "avg_tokens_per_sec": 63.2, "p95_tokens_per_sec": 88.0, "avg_ttft_ms": 1840 },
   "quota": { "session_used_pct": 37.5, "session_resets_at": "2026-12-04T23:00:00Z",
              "weekly_used_pct": 61.0, "weekly_resets_at": "2026-12-08T07:00:00Z",
-             "credits_remaining": null, "taken_at": "2026-12-04T21:55:12Z", "stale": false },
+             "credits_remaining": null, "billing_mode": null, "taken_at": "2026-12-04T21:55:12Z", "stale": false },
   "top_models": [ { "model": "claude-sonnet-5-5", "tokens_7d": 1800000 } ]
 }
 ```

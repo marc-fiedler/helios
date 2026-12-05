@@ -33,7 +33,7 @@ pub struct ModelView {
     pub display_name: String,
     /// `false` only for models known to answer without safety refusals.
     pub censored: bool,
-    /// Disabled models are hidden from pickers and refused at run time.
+    /// `false` = suspended: kept, but never used.
     pub enabled: bool,
     pub context_window: Option<i32>,
 }
@@ -158,6 +158,10 @@ fn check_fields(
         }
         if key == "base_url" && !(value.starts_with("http://") || value.starts_with("https://")) {
             return Err(Error::InvalidInput("base_url must start with http:// or https://".into()));
+        }
+        // It becomes part of a URL path.
+        if key == "billing_organization" && !value.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+            return Err(Error::InvalidInput("billing_organization must be an organisation name".into()));
         }
         if key == "max_concurrency" && !value.parse::<u32>().is_ok_and(|n| (1..=64).contains(&n)) {
             return Err(Error::InvalidInput("max_concurrency must be a number from 1 to 64".into()));
@@ -320,6 +324,7 @@ impl Helios {
             Error::Conflict(_) => Error::Conflict(format!("a provider named {:?} already exists", row.name)),
             other => other,
         })?;
+        self.poll_quota(&row).await;
         self.get_provider(row.id).await
     }
 
@@ -351,6 +356,7 @@ impl Helios {
             Error::Conflict(_) => Error::Conflict(format!("a provider named {:?} already exists", row.name)),
             other => other,
         })?;
+        self.poll_quota(&row).await;
         self.get_provider(id).await
     }
 
@@ -411,11 +417,6 @@ impl Helios {
         }
         if update.context_window.is_some() {
             row.context_window = update.context_window;
-        }
-        if row.censored && self.uncensored_setting().await? == Some(id) {
-            return Err(Error::Conflict(
-                "this is the configured uncensored model; change the orchestrator settings first".into(),
-            ));
         }
         self.store.update_model(&row).await?;
         Ok(row.into())

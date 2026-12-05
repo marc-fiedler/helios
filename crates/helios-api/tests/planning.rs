@@ -4,6 +4,7 @@ mod common;
 
 use axum::http::StatusCode;
 use helios_core::gravity::Skill;
+use helios_core::providers::admin::ModelUpdate;
 use helios_core::providers::{ProviderError, ProviderErrorKind, Purpose, Role};
 use helios_core::testing::catalog::{FakeCatalog, GOOD_KEY, meta, tool};
 use helios_core::testing::scripted::{Script, ScriptedProvider, failure, simple_plan, text, tool_call};
@@ -83,15 +84,15 @@ async fn planner_discovers_tools_and_an_invalid_plan_is_repaired_once() {
     // The repair round names every problem.
     let repair = calls[3].messages.last().unwrap().plain_text();
     assert!(repair.contains("agent_count") && repair.contains("made-up"), "{repair}");
-    // The worker is the configured worker model with the persona and the agent's task.
+    // The worker gets the persona and the agent's task; on a first turn it is the orchestrator's model.
     let worker = &calls[4];
-    assert_eq!(worker.model, "worker");
+    assert_eq!(worker.model, "orchestrator");
     let system = worker.messages[0].plain_text();
     assert!(system.contains("meticulous") && system.contains("Answer the user."), "{system}");
 
     let events = events(&app).await;
     assert_eq!(find(&events, "decision.plan_invalid").len(), 1);
-    assert_eq!(find(&events, "decision.model_selected")[0]["reason"], "worker_default");
+    assert_eq!(find(&events, "decision.model_selected")[0]["reason"], "rotation");
     assert_eq!(find(&events, "tool.called").len(), 2);
     let pool = app.pool().await;
     let tools: i64 =
@@ -163,10 +164,49 @@ async fn an_uncensored_agent_needs_an_uncensored_model() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(error["error"]["code"], "no_uncensored_model");
 
+    // Adding one is all it takes: nothing has to be selected anywhere.
     app.configure_more("raw-model").await;
     let (status, completion) = ask(&app).await;
     assert_eq!(status, StatusCode::OK, "{completion}");
     assert_eq!(model.calls().last().unwrap().model, "raw-model");
     assert_eq!(find(&events(&app).await, "decision.model_selected")[0]["reason"], "uncensored");
+    app.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn any_available_model_serves_agents_and_suspended_or_spent_ones_do_not() {
+    let model = planner((0..8).map(|_| text(simple_plan().to_string())).collect());
+    let app = common::app_with(catalog(), Some(model.clone()), &[]).await;
+    let ids = app.configure(&[("orchestrator", true), ("second", true)]).await;
+    let worker = || model.calls().last().unwrap().model.clone();
+
+    // They take turns, the orchestrator's model first.
+    let mut served = Vec::new();
+    for _ in 0..3 {
+        assert_eq!(ask(&app).await.0, StatusCode::OK);
+        served.push(worker());
+    }
+    assert_eq!(served, ["orchestrator", "second", "orchestrator"]);
+
+    // A suspended model is passed over.
+    let provider = app.core.list_providers().await.unwrap()[0].id;
+    let suspend = ModelUpdate { display_name: None, censored: None, enabled: Some(false), context_window: None };
+    app.core.update_model(provider, ids[1], suspend).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(ask(&app).await.0, StatusCode::OK);
+        assert_eq!(worker(), "orchestrator");
+    }
+
+    // A provider without prepaid credits serves no agent.
+    let pool = app.pool().await;
+    sqlx::query("INSERT INTO quota_snapshots (provider_id, credits_remaining, billing_mode) VALUES ($1, 0, 'prepaid')")
+        .bind(provider)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, error) = ask(&app).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{error}");
+    pool.close().await;
     app.drop_database().await;
 }
