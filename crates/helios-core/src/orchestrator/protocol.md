@@ -49,8 +49,8 @@ Workers can only use MCP servers that you grant them.
 - `wait_for_agent` lists the steps whose results an agent needs. It must not form a cycle. Agents
   that do not wait run in parallel.
 - At least one agent has `blocks_task_completion: true`: the agents whose result is the deliverable.
-- `system_prompt` is the complete instruction for that worker. It sees the user's request and the
-  results of the steps it waits for, and nothing else. Say what to produce and in which form.
+- `system_prompt` is the complete instruction for that worker. Besides it, a worker only sees the
+  results of the steps it waits for: not the user's request. Say what to produce and in which form.
 - `requires_uncensored: true` only when an ordinary model would refuse a legitimate task.
 - `reasoning` is one or two sentences, at most 600 characters.
 - `confidence` is `high`, `medium` or `low`: how sure you are that this plan will satisfy the request.

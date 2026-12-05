@@ -94,10 +94,12 @@ async fn fan_out_fan_in_with_ack_summary_and_usage_totals() {
     // The fan-in sees both inputs.
     let third = calls.iter().find(|c| c.purpose == Purpose::Worker && worker_step(c) == 3).unwrap();
     let input = third.messages[1].plain_text();
-    assert!(
-        input.contains("result of 1") && input.contains("result of 2") && input.contains("a complex task"),
-        "{input}"
-    );
+    assert!(input.contains("result of 1") && input.contains("result of 2"), "{input}");
+    // Nothing about the request or the plan reaches a worker.
+    for call in calls.iter().filter(|c| c.purpose == Purpose::Worker) {
+        let seen: String = call.messages.iter().map(|m| m.plain_text()).collect();
+        assert!(!seen.contains("a complex task") && !seen.contains("agent-"), "{seen}");
+    }
     // Persona speaks the ack and the summary; workers do not carry it.
     for call in &calls {
         let persona = call.messages[0].plain_text().contains("meticulous");

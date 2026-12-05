@@ -152,7 +152,7 @@ content parts, `images`/`videos`/`audios` lists (URLs, `b64_json` or bare base64
 type the first bytes decide), OpenAI `audio` output (streamed fragments are
 joined; headerless PCM gets a WAV header, a transcript becomes text), and results of MCP tools,
 whether Helios or a CLI ran them. A tool result annotated for the `assistant` audience only is not
-shown. Helios tells its own workers `[image delivered to the user]` instead of the base64.
+shown. Helios tells its own agent loops `[image delivered to the user]` instead of the base64.
 
 **Web addresses** in those fields are downloaded by Helios: `https` to public addresses only, no
 redirects, no proxy. Addresses in message *text* are left alone.
@@ -161,9 +161,9 @@ redirects, no proxy. Addresses in message *text* are left alone.
 that cannot be delivered is named in the answer's text and traced (`media.rejected`).
 
 **Not stored.** The transcript keeps the text only: an answer delivered after a disconnect (§6.3)
-or returned early (`running`) carries no files made later. Helios calls models through chat
-completions (or their CLI) only; a model that generates solely through another API (images, speech
-or video endpoints) is not reached.
+or returned early (`running`) carries no files made later. Pictures from Hugging Face models come
+from `/images/generations`; other models are called through chat completions (or their CLI), so
+one that generates solely through another API (speech or video endpoints) is not reached.
 
 ## 5. Projects and chats
 
@@ -225,8 +225,8 @@ OpenAI semantics: the client lists `tools`; the model may answer with `tool_call
 
 Iteration 1 (see plan phase 13):
 
-- Client tools are offered to the **user-facing** calls: SIMPLE runs and the synthesis call of
-  COMPLEX runs. The planner sees their names and descriptions so it can plan around them.
+- Client tools are offered to the **orchestrator's user-facing** calls only: a directly answered
+  SIMPLE request and the synthesis call of delegated runs. Workers never get them. The planner sees their names and descriptions so it can plan around them.
 - When such a call returns tool calls, Helios streams them out exactly like OpenAI and the run
   enters `awaiting_client_tool`. The follow-up request carrying the `tool` messages (matched by
   `tool_call_id`) resumes the run where it stopped.

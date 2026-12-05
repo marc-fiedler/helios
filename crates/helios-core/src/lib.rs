@@ -72,8 +72,8 @@ pub struct Helios {
     pub(crate) catalog: Arc<dyn gravity::Catalog>,
     pub(crate) providers: Arc<dyn providers::ProviderFactory>,
     pub(crate) runs: runs::RunManager,
-    /// Whose turn it is among the models.
-    pub(crate) rotation: orchestrator::select::Rotation,
+    /// Which models are awake and which just failed.
+    pub(crate) activity: orchestrator::activity::ModelActivity,
     /// Why a provider's quota could not be read at the last poll.
     pub(crate) quota_errors: std::sync::Mutex<std::collections::HashMap<uuid::Uuid, String>>,
     pub(crate) tracer: trace::Tracer,
@@ -103,6 +103,7 @@ impl Helios {
         if interrupted > 0 {
             tracing::warn!(runs = interrupted, "marked runs of a previous process as interrupted");
         }
+        let activity = orchestrator::activity::ModelActivity::with_history(store.models_last_used().await?);
         Ok(Arc::new(Self {
             config,
             store,
@@ -110,7 +111,7 @@ impl Helios {
             catalog,
             providers,
             runs: Default::default(),
-            rotation: Default::default(),
+            activity,
             quota_errors: Default::default(),
             tracer,
             memory,

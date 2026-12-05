@@ -1,36 +1,150 @@
 //! Which model serves an agent (docs/ORCHESTRATOR.md §5). Nobody configures a worker model: every
-//! available model that is designated for the agent's purpose and complexity is a candidate, and
-//! they take turns. Nothing stands in: not a censored model for an uncensored one, not another
-//! purpose, not a lower or higher complexity level. Every choice is traced with its reason.
+//! available model that is designated for the agent's purpose and complexity is a candidate. One is
+//! tried at a time, preferring what is already awake; the next only when it does not answer.
+//! Nothing stands in: not a censored model for an uncensored one, not another purpose, not a lower
+//! or higher complexity level. Every choice is traced with its reason.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::collections::HashSet;
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Utc;
+use serde_json::json;
+use tokio::sync::OwnedMutexGuard;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::plan::PlanAgent;
 use super::settings::ResolvedModel;
 use crate::error::{Error, Result};
+use crate::providers::{ChatEvent, ProviderError, ProviderErrorKind};
 use crate::runs::context::RunContext;
 use crate::specialisation::{SolverComplexity, SolverPurpose};
+use crate::trace::RunTrace;
 
-/// Least recently used first, remembered for the life of the process.
+/// What one attempt's model has sent so far.
 #[derive(Default)]
-pub struct Rotation {
-    state: Mutex<(u64, HashMap<Uuid, u64>)>,
+pub struct Probe {
+    responded: CancellationToken,
+    produced: AtomicBool,
 }
 
-impl Rotation {
-    /// The index of the model whose turn it is. Among equally long unused ones `first` wins, then
-    /// the order of `ids`.
-    pub fn pick(&self, ids: &[Uuid], first: Uuid) -> Option<usize> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (turn, used) = &mut *state;
-        let index = (0..ids.len()).min_by_key(|&i| (used.get(&ids[i]).copied().unwrap_or(0), ids[i] != first))?;
-        *turn += 1;
-        used.insert(ids[index], *turn);
-        Some(index)
+impl Probe {
+    pub(crate) fn see(&self, event: &ChatEvent) {
+        self.responded.cancel();
+        if matches!(
+            event,
+            ChatEvent::TextDelta(_) | ChatEvent::Media(_) | ChatEvent::ToolCall(_) | ChatEvent::ExternalTool { .. }
+        ) {
+            self.produced.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Text reached someone or a tool ran: another model must not start over.
+    fn produced(&self) -> bool {
+        self.produced.load(Ordering::SeqCst)
+    }
+}
+
+/// The candidates for one agent that were not tried yet.
+pub(crate) struct Choice<'a> {
+    run: &'a RunContext,
+    untried: Vec<&'a ResolvedModel>,
+    uncensored: bool,
+}
+
+/// The model to try now.
+pub(crate) struct Pick<'a> {
+    pub model: &'a ResolvedModel,
+    /// `uncensored`, `orchestrator`, `recently_used` or `unused`.
+    pub reason: &'static str,
+    pub probe: Arc<Probe>,
+    /// Set while this attempt wakes a sleeping model.
+    wake: Option<OwnedMutexGuard<()>>,
+    has_fallback: bool,
+}
+
+impl<'a> Choice<'a> {
+    fn best(&mut self) -> Option<&'a ResolvedModel> {
+        let (activity, preferred) = (&self.run.app.activity, self.run.settings.orchestrator.model.id);
+        self.untried.sort_by_key(|m| activity.rank(m.model.id, preferred));
+        self.untried.first().copied()
+    }
+
+    /// The next model to try; `None` when all were. Waits while another sleeping model is woken,
+    /// after which a model that is awake by then may be the better choice.
+    pub(crate) async fn next(&mut self) -> Result<Option<Pick<'a>>, ProviderError> {
+        let activity = &self.run.app.activity;
+        let Some(mut model) = self.best() else { return Ok(None) };
+        let mut wake = None;
+        if !activity.is_warm(model.model.id) {
+            let turn = tokio::select! {
+                _ = self.run.cancel().cancelled() => return Err(ProviderError::cancelled()),
+                turn = activity.wake_turn() => turn,
+            };
+            model = self.best().unwrap_or(model);
+            if !activity.is_warm(model.model.id) {
+                wake = Some(turn);
+            }
+        }
+        let id = model.model.id;
+        let reason = if self.uncensored {
+            "uncensored"
+        } else if id == self.run.settings.orchestrator.model.id {
+            "orchestrator"
+        } else if activity.was_used(id) {
+            "recently_used"
+        } else {
+            "unused"
+        };
+        self.untried.retain(|m| m.model.id != id);
+        let has_fallback = !self.untried.is_empty();
+        Ok(Some(Pick { model, reason, probe: Arc::default(), wake, has_fallback }))
+    }
+
+    /// Whether another model may take over from `pick`, which failed with `error`. Traced.
+    pub(crate) fn replaces(&self, pick: &Pick<'_>, error: &ProviderError, step: u32, trace: &RunTrace) -> bool {
+        if error.kind == ProviderErrorKind::Cancelled || self.run.cancel().is_cancelled() {
+            return false;
+        }
+        // A bad request is about this request, not about the model's health.
+        if error.kind != ProviderErrorKind::BadRequest {
+            self.run.app.activity.failed(pick.model.model.id);
+        }
+        if pick.probe.produced() || !pick.has_fallback {
+            return false;
+        }
+        trace.decision(
+            "model_failed_over",
+            json!({ "step": step, "model": pick.model.label(), "reason": trace.redactor.text(&error.message) }),
+        );
+        true
+    }
+}
+
+impl Pick<'_> {
+    /// Drive `work`, the conversation with this model. While there is a model to fall back to, one
+    /// that sends nothing within `timeout` is given up on.
+    pub(crate) async fn watch<T>(
+        &mut self,
+        timeout: std::time::Duration,
+        work: impl Future<Output = Result<T, ProviderError>>,
+    ) -> Result<T, ProviderError> {
+        tokio::pin!(work);
+        tokio::select! {
+            biased;
+            result = &mut work => result,
+            _ = self.probe.responded.cancelled() => {
+                // Awake: others may be woken, or join this one.
+                self.wake = None;
+                work.await
+            }
+            _ = tokio::time::sleep(timeout), if self.has_fallback => Err(ProviderError::new(
+                ProviderErrorKind::Connect,
+                format!("the model did not respond within {} seconds", timeout.as_secs()),
+            )),
+        }
     }
 }
 
@@ -111,50 +225,9 @@ impl RunContext {
         Ok(available)
     }
 
-    /// The model for one agent and why: `uncensored`, `rotation` or `resumed`.
-    ///
-    /// `client_tools`: the agent talks to a client that offers functions, so models that can call
-    /// them are preferred. `pinned`: the model a suspended agent was working with.
-    pub(crate) async fn model_for(
-        &self,
-        agent: &PlanAgent,
-        client_tools: bool,
-        pinned: Option<Uuid>,
-    ) -> Result<(&ResolvedModel, &'static str)> {
-        let mut candidates = self.candidates(agent).await?;
-        if let Some(model) = pinned.and_then(|id| candidates.iter().find(|m| m.model.id == id)) {
-            return Ok((model, "resumed"));
-        }
-        if client_tools {
-            let able: Vec<&ResolvedModel> =
-                candidates.iter().copied().filter(|m| m.instance.descriptor().capabilities.tool_calls).collect();
-            if !able.is_empty() {
-                candidates = able;
-            }
-        }
-        let ids: Vec<Uuid> = candidates.iter().map(|m| m.model.id).collect();
-        let index = self
-            .app
-            .rotation
-            .pick(&ids, self.settings.orchestrator.model.id)
-            .ok_or_else(|| Error::Internal("no model to choose from".into()))?;
-        Ok((candidates[index], if agent.requires_uncensored { "uncensored" } else { "rotation" }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn models_take_turns_starting_with_the_preferred_one() {
-        let rotation = Rotation::default();
-        let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
-        let picks: Vec<usize> = (0..6).map(|_| rotation.pick(&ids, ids[1]).unwrap()).collect();
-        assert_eq!(picks, [1, 0, 2, 1, 0, 2]);
-        // A model that was never used goes before all used ones.
-        let newcomer = [ids[0], Uuid::new_v4()];
-        assert_eq!(rotation.pick(&newcomer, ids[0]), Some(1));
-        assert_eq!(rotation.pick(&[], ids[0]), None);
+    /// The models to try for one agent, one at a time.
+    pub(crate) async fn choose(&self, agent: &PlanAgent) -> Result<Choice<'_>> {
+        let untried = self.candidates(agent).await?;
+        Ok(Choice { run: self, untried, uncensored: agent.requires_uncensored })
     }
 }

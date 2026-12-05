@@ -1,4 +1,6 @@
-//! A SIMPLE run: the single agent answers the user directly, as the persona.
+//! A SIMPLE text run the orchestrator's model can serve: it answers the user directly, as the
+//! persona. Every other SIMPLE run is delegated to a worker like a COMPLEX one (complex.rs), so the
+//! persona, the conversation and the client's tools never reach another model.
 
 use serde_json::json;
 use uuid::Uuid;
@@ -14,8 +16,16 @@ use crate::memory::{Snippet, context_block};
 use crate::orchestrator::plan::{Plan, PlanAgent};
 use crate::orchestrator::prompts;
 use crate::providers::{ChatCall, Message, Purpose};
+use crate::specialisation::SolverPurpose;
 
 impl RunContext {
+    /// Whether the orchestrator's model is designated and available for this text task.
+    pub(crate) async fn answers_itself(&self, agent: &PlanAgent) -> Result<bool> {
+        let orchestrator = self.settings.orchestrator.model.id;
+        Ok(agent.solver_purpose == SolverPurpose::Text
+            && self.candidates(agent).await?.iter().any(|m| m.model.id == orchestrator))
+    }
+
     pub(crate) async fn simple(&self, plan: &Plan, agent_id: Uuid, memory: &[Snippet]) -> Result<Outcome> {
         let agent = plan.agents.first().ok_or_else(|| Error::Internal("a plan without agents".into()))?;
         let mut system = prompts::simple(&self.agent, &agent.system_prompt, self.request.instructions.as_deref());
@@ -25,7 +35,7 @@ impl RunContext {
         }
         let mut messages = vec![Message::system(system)];
         messages.extend(self.request.history.iter().cloned());
-        self.simple_call(agent, agent_id, messages, plan.complexity.as_str(), None).await
+        self.simple_call(agent, agent_id, messages, plan.complexity.as_str(), "orchestrator").await
     }
 
     /// The agent's user-facing conversation, new or resumed after client tool results.
@@ -35,10 +45,10 @@ impl RunContext {
         agent_id: Uuid,
         messages: Vec<Message>,
         complexity: &str,
-        pinned: Option<Uuid>,
+        reason: &str,
     ) -> Result<Outcome> {
         self.status(RunStatus::ExecutingSimple).await;
-        let (model, reason) = self.model_for(agent, self.has_client_tools(), pinned).await?;
+        let model = &self.settings.orchestrator;
         let span = self.trace.span(format!("agent {} {}", agent.step, agent.role));
         span.trace.decision(
             "model_selected",
@@ -72,13 +82,14 @@ impl RunContext {
             cancel: self.cancel().clone(),
             executor: &toolset,
             client_tools,
+            probe: None,
         };
         let result = conversation.run(call, |text| events.push(RunEvent::Delta(text.to_string()))).await;
         match result {
             Ok(outcome) => {
                 let tool_calls = outcome.completion.tool_calls;
                 let suspend = (!tool_calls.is_empty()).then(|| Suspended {
-                    stage: Stage::Simple { agent_id, agent: Box::new(agent.clone()), model_id: Some(model.model.id) },
+                    stage: Stage::Simple { agent_id, agent: Box::new(agent.clone()) },
                     complexity: complexity.to_string(),
                     messages: outcome.messages,
                     tool_call_ids: tool_calls.iter().map(|c| c.id.clone()).collect(),

@@ -68,6 +68,16 @@ pub struct NewToolCall<'a> {
 }
 
 impl Store {
+    /// When each configured model last answered.
+    pub async fn models_last_used(&self) -> Result<Vec<(Uuid, DateTime<Utc>)>> {
+        Ok(sqlx::query_as(
+            "SELECT model_id, max(started_at) FROM llm_calls \
+                 WHERE status = 'ok' AND model_id IS NOT NULL GROUP BY model_id",
+        )
+        .fetch_all(self.pool())
+        .await?)
+    }
+
     /// The provider and model references become NULL if they were deleted meanwhile.
     pub async fn insert_llm_call(&self, c: &LlmCallRow) -> Result<()> {
         sqlx::query(

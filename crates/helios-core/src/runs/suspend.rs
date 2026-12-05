@@ -17,16 +17,8 @@ use crate::providers::{ChatCall, Message, Role};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum Stage {
-    Simple {
-        agent_id: Uuid,
-        agent: Box<PlanAgent>,
-        /// The model that asked for the tools; it continues if it is still available.
-        #[serde(default)]
-        model_id: Option<Uuid>,
-    },
-    Synthesis {
-        completed_with_errors: bool,
-    },
+    Simple { agent_id: Uuid, agent: Box<PlanAgent> },
+    Synthesis { completed_with_errors: bool },
 }
 
 /// Everything needed to continue; stored in `runs.suspended`.

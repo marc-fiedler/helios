@@ -169,8 +169,11 @@ sequenceDiagram
         H->>S: Search(collection, last user message)
         H->>O: plan (with discover_mcp_tools)
         O-->>H: plan JSON → validated
-        alt SIMPLE
-            H->>W: run the single agent inline
+        alt SIMPLE text the orchestrator model can serve
+            H->>O: answer in agent persona
+        else SIMPLE, another model
+            H->>W: run the single agent with its task only
+            W-->>H: output
         else COMPLEX
             H->>O: acknowledge in agent persona
             O-->>C: "I'll take care of it…" (streamed)
@@ -410,6 +413,7 @@ services; secrets have no defaults.
 | `HELIOS_MAX_RUNS_PER_USER` | `3` | runs one caller may have working; control turns do not count |
 | `HELIOS_MAX_AGENTS` | `8` | upper bound for `agent_count` in a plan |
 | `HELIOS_MAX_PARALLEL_AGENTS` | `4` | concurrently running workers per run |
+| `HELIOS_MODEL_RESPONSE_TIMEOUT_SECS` | `240` | a worker model that sends nothing for this long is replaced, if another candidate exists. Keep it above the 150 s Hugging Face wake-up schedule |
 | `HELIOS_AGENT_TIMEOUT_SECS` | `600` | per worker |
 | `HELIOS_RUN_TIMEOUT_SECS` | `1800` | whole run |
 | `HELIOS_SYNC_WAIT_SECS` | `300` | how long a non-streaming request waits for a COMPLEX run |

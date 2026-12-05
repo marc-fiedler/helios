@@ -195,8 +195,8 @@ provider from its latest quota snapshot: a usage window at 100 % that has not re
 Nothing stands in: not another purpose, and not a lower or higher complexity level. New models
 default to `text` at all three levels, as do models added before this existed.
 
-The purpose selects the model, not the transport: every provider kind is still called as a chat
-model and returns text, so Helios itself does not yet receive generated pictures, audio or video.
+For `image` agents on Hugging Face the purpose also selects the transport (the picture API,
+[PROVIDERS.md](PROVIDERS.md) §2.1). Everything else is called as a chat model.
 
 ```mermaid
 flowchart TD
@@ -209,24 +209,35 @@ flowchart TD
     c -- "none" --> e1
     c --> q{"provider has credits<br/>or usage left?"}
     q -- "none left" --> f["fail: rate_limited"]
-    q --> tools{"client offers functions?"}
-    tools -- yes --> prefer["prefer providers with<br/>function calling"]
-    tools -- no --> turn
-    prefer --> turn["least recently used model;<br/>tie: orchestrator model first"]
+    q --> turn["try ONE: not failing, then the orchestrator model,<br/>then the most recently used"]
+    turn --> ok{"answers?"}
+    ok -- yes --> done["serves the agent"]
+    ok -- "no, and nothing produced yet" --> turn
 ```
 
 - Every agent of an accepted plan is checked **before** the first one starts; one agent without a
   candidate fails the run (HTTP 503). The message names the agent, what it needs and, for a missing
   level, the levels that do exist.
 - No uncensored model at all → `no_uncensored_model`. A censored model never stands in.
-- The turn order lives in the process, so a restart begins with the orchestrator model again.
-- An agent that waits for client tool results resumes on the same model while it is available.
-- A failing call is not retried on another model: suspend a model whose endpoint is down.
-- Planning, acknowledgement, synthesis and control turns always use the orchestrator model,
-  whatever it is designated for.
+- **One model at a time.** Only the chosen model is called; agents do not spread over the
+  candidates. Order of preference: the orchestrator's model (it has just planned, so it is awake),
+  then the most recently used, then never used ones by name. A recently used model that
+  does not match the filters above is not a candidate.
+- **Waking.** A model that has not answered for 10 minutes counts as asleep. Only one sleeping
+  model is woken at a time, across all runs: others wait for its first sign of life and then choose
+  again, so agents join an awake model instead of waking another.
+- **Failover.** The next candidate is tried when a call fails, or sends nothing for
+  `HELIOS_MODEL_RESPONSE_TIMEOUT_SECS` (only while a next candidate exists). Not after the model
+  produced text, a file or a tool call: the user may have seen it or a tool may have acted. A failed
+  model is tried last for 5 minutes (a refused request, HTTP 400, does not count against it).
+- Recency is read from the recorded calls at start-up; failures are forgotten on restart.
+- Planning, acknowledgement, synthesis, control turns and a directly answered SIMPLE request
+  (§6.5) use the orchestrator model; they do not fail over.
 
-Every choice is a `decision.model_selected` trace event with the reason (`uncensored`, `rotation`,
-`resumed`) and the agent's `solver_purpose` and `solver_complexity`.
+Every choice is a `decision.model_selected` trace event with the reason (`resumed`, `uncensored`,
+`orchestrator`, `recently_used`, `unused`; `resumed` is the orchestrator continuing after client
+tool results) and the agent's `solver_purpose` and
+`solver_complexity`; giving up on a model is `decision.model_failed_over`.
 
 ## 6. Execution
 
@@ -262,21 +273,28 @@ flowchart LR
 
 ### 6.3 Worker input
 
+A worker is told its own task and nothing around it: not the user's request, the conversation,
+memory, the persona, the orchestrator's instructions, other agents or the client's tools. The planner
+is told this and writes each `system_prompt` as a short, self-contained task.
+
 ```mermaid
 flowchart TB
     subgraph system["system message"]
         a["plan.agents[i].system_prompt"]
-        b["Helios worker rules:<br/>stay in scope · only listed tools ·<br/>end with a concise result"]
+        b["working rules: this task only ·<br/>only the offered tools · reply with the result"]
     end
     subgraph user["user message"]
-        c["original user request<br/>(last user turn + short history)"]
-        d["memory snippets"]
-        e["outputs of wait_for_agent steps<br/>as JSON {step, role, output}"]
+        e["outputs of wait_for_agent steps<br/>(text only, no step or role)"]
+        c["pictures the user attached<br/>to the latest message"]
     end
     subgraph tools["tools"]
         f["functions of the MCP servers<br/>named in allowed_tools<br/>(as &lt;server&gt;__&lt;function&gt;)"]
     end
 ```
+
+An `image` agent gets one user message and nothing else: its `system_prompt` (followed by the
+outputs it waits for, if any). No rules, no tools. Hugging Face providers send it to
+`/images/generations` ([PROVIDERS.md](PROVIDERS.md)); other kinds receive it as a chat message.
 
 - **API providers** (HF, Google): Helios connects to each allowed MCP server (rmcp client), lists its
   functions, offers them as OpenAI `tools`, and runs the call → tool → call loop itself
@@ -312,15 +330,21 @@ output stays in `run_agents.output`).
 One call to the orchestrator model, streamed to the client:
 
 - **system**: the Gravity Agent's `system_prompt` (fetched by `AgentCatalog.Get` with the request's
-  agent id) + "Summarise the following work results for the user. Answer the user's request
+  agent id) + memory snippets + "Summarise the following work results for the user. Answer the user's request
   directly. Mention failures honestly." + client system/developer instructions.
 - **messages**: the conversation (client history) + one user message carrying the aggregate JSON.
 - **tools**: the client's tools (if any).
 - Client sampling parameters (`temperature`, `max_tokens`, …) apply here.
 
-SIMPLE runs skip ack and aggregation: the single agent runs inline **as** the user-facing call — its
-system message is the persona + the plan's agent `system_prompt`, its tools are the granted MCP
-servers plus the client's tools, and its output is streamed directly.
+**SIMPLE runs** have no acknowledgement. Who answers depends on the single agent:
+
+- **A text task the orchestrator's model is a candidate for** (§5): it answers the user directly in
+  one call. System message = persona + the plan's `system_prompt` + client instructions + memory;
+  it gets the conversation, the granted MCP servers and the client's tools, and its output is
+  streamed.
+- **Anything else** (a picture, or a level the orchestrator's model is not designated for): the agent
+  runs as a worker (§6.3) and the synthesis above phrases the answer. The client's sampling
+  parameters and tools apply to the synthesis only.
 
 ## 7. Control turns (status / stop)
 
@@ -357,7 +381,7 @@ sequenceDiagram
 | stop (chat or REST) | `CancellationToken` fires: running HTTP provider calls are dropped, CLI subprocesses get SIGTERM then SIGKILL after 5 s, MCP clients closed; status `cancelled`; no synthesis; the client gets a short persona confirmation |
 | agent timeout | that agent `failed` (`timeout`), dependants `skipped` |
 | run timeout | remaining agents cancelled; synthesis with partial results; status `completed_with_errors` |
-| provider error | one retry with backoff for 429/5xx/connection errors; then the call fails |
+| provider error | one retry with backoff for 429/5xx/connection errors; then the call fails, and a worker moves to the next candidate (§5) |
 | client disconnect | nothing — the run continues (CHAT_API §6.3) |
 | granted MCP server unusable | that agent `failed` (`decision.tool_rejected`) |
 | shutdown | runs get 30 s, then `interrupted` |
@@ -374,8 +398,8 @@ sequenceDiagram
 | `runs/scheduler.rs` | DAG scheduler, parallelism, skip propagation |
 | `runs/worker.rs` | one worker: model selection, MCP mounting, tool loop, output capture |
 | `runs/aggregate.rs` | aggregate JSON |
-| `runs/execute.rs`, `simple.rs`, `complex.rs` | the life of a run and its two shapes |
+| `runs/execute.rs`, `simple.rs`, `complex.rs` | the life of a run: answered directly, or delegated to workers |
 | `runs/agent_loop.rs` | call → tool → call, shared by planner and workers |
 | `runs/control_turn.rs`, `control.rs` | status/stop from the chat; snapshot, cancel, shutdown |
 | `runs/suspend.rs` | client-side tools |
-| `orchestrator/planning.rs`, `grants.rs`, `select.rs` | planning call, tool mounting, model selection |
+| `orchestrator/planning.rs`, `grants.rs`, `select.rs`, `activity.rs` | planning call, tool mounting, model selection and failover, which models are awake |

@@ -48,28 +48,41 @@ pub fn acknowledgement_request(request: &str, reasoning: &str) -> String {
     format!("Request:\n{request}\n\nHow it will be worked on: {reasoning}")
 }
 
-/// The system message of a worker.
+/// The system message of a worker: its task and nothing about who else is involved.
 pub fn worker(task: &str) -> String {
     format!(
-        "{}\n\n## Helios worker rules\n- Stay within your task.\n- Use only the tools offered to you.\n\
-         - You cannot ask the user questions.\n- End with a concise result: your last message is your output.",
+        "{}\n\n## Working rules\n- Do exactly this task.\n- Use only the tools offered to you.\n\
+         - You cannot ask questions.\n- Reply with the result only.",
         task.trim()
     )
 }
 
-/// What a worker is given to work on. `inputs` are the results of the steps it waits for.
-pub fn worker_input(request: &str, earlier: &str, memory: Option<&str>, inputs: &serde_json::Value) -> String {
-    let mut text = format!("## The user's request\n{request}");
-    if !earlier.is_empty() {
-        text.push_str(&format!("\n\n## Conversation before it\n{earlier}"));
+/// What a worker works with: the results its task builds on.
+pub fn worker_input(inputs: &[String]) -> String {
+    if inputs.is_empty() {
+        return "Carry out the task.".into();
     }
-    if let Some(memory) = memory {
-        text.push_str(&format!("\n\n{memory}"));
-    }
-    if inputs.as_array().is_some_and(|a| !a.is_empty()) {
-        text.push_str(&format!("\n\n## Results of earlier steps\n```json\n{inputs}\n```"));
-    }
-    text
+    format!("Material for the task:\n\n{}", inputs.join("\n\n---\n\n"))
+}
+
+/// The prompt of a picture model: it draws whatever it reads, so no rules and no headings.
+pub fn image_prompt(task: &str, inputs: &[String]) -> String {
+    std::iter::once(task.trim()).chain(inputs.iter().map(|i| i.trim())).collect::<Vec<_>>().join("\n\n")
+}
+
+/// Appended to every planning prompt, whichever protocol is in use.
+pub fn handover() -> &'static str {
+    "## What workers receive\n\
+     A worker receives its `system_prompt`, the results of the steps it waits for and its granted tools. Nothing \
+     else: not the user's request, not the conversation, not memory, not these instructions. It does not know there \
+     is a plan or other agents.\n\
+     - Write each `system_prompt` as a short, self-contained task for exactly that piece of work, with the facts \
+     from the conversation or memory it needs.\n\
+     - Never put your persona, your house rules or the plan into it. You phrase the final answer yourself.\n\
+     - An agent with `solver_purpose` `image` is a text-to-image model and makes the picture itself. Its \
+     `system_prompt` is sent to it verbatim as the picture prompt: describe only what is to be seen, for example \
+     \"Astronaut riding a horse on the moon\". No instructions, no role, no mention of the user. Give it no tools and \
+     do not look for any."
 }
 
 /// The system message of the final summary: the persona.

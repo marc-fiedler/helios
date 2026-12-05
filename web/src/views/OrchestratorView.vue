@@ -108,7 +108,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       <Card>
         <CardContent class="space-y-4">
           <h2 class="font-semibold">Workers</h2>
-          <p class="text-xs text-muted-foreground">Workers use any model that is not suspended, on a provider with credits or usage left. The models take turns.</p>
+          <p class="text-xs text-muted-foreground">Workers use any model that is not suspended, on a provider with credits or usage left. One is woken at a time: the orchestrator's model first, then the most recently used. Another is tried only if it does not answer.</p>
           <div class="space-y-1.5">
             <Label for="protocol-skill">Protocol Skill</Label>
             <Input id="protocol-skill" v-model="form.protocol_skill" placeholder="Name of a Gravity Skill (empty = built-in protocol)" />

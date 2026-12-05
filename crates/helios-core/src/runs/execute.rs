@@ -89,14 +89,12 @@ async fn orchestrate(run: &RunContext, deadline: Instant) -> Result<Outcome> {
     for agent in &plan.agents {
         run.candidates(agent).await?;
     }
-    match plan.complexity {
-        Complexity::Simple => {
-            let single = run.simple(&plan, agent_ids[0], &memory);
-            let limit = deadline.min(Instant::now() + run.app.config.agent_timeout);
-            tokio::time::timeout_at(limit, single).await.map_err(|_| out_of_time())?
-        }
-        Complexity::Complex => run.complex(&plan, &agent_ids, &memory, deadline).await,
+    if plan.complexity == Complexity::Simple && run.answers_itself(&plan.agents[0]).await? {
+        let single = run.simple(&plan, agent_ids[0], &memory);
+        let limit = deadline.min(Instant::now() + run.app.config.agent_timeout);
+        return tokio::time::timeout_at(limit, single).await.map_err(|_| out_of_time())?;
     }
+    run.delegate(&plan, &agent_ids, &memory, deadline).await
 }
 
 /// Continue a run whose client sent the tool results it was waiting for.
@@ -105,8 +103,8 @@ async fn resume(run: &RunContext, suspended: Suspended, deadline: Instant) -> Re
     let messages = run.resumed_messages(&suspended);
     let work = async {
         match &suspended.stage {
-            Stage::Simple { agent_id, agent, model_id } => {
-                run.simple_call(agent, *agent_id, messages, &suspended.complexity, *model_id).await
+            Stage::Simple { agent_id, agent } => {
+                run.simple_call(agent, *agent_id, messages, &suspended.complexity, "resumed").await
             }
             Stage::Synthesis { completed_with_errors } => {
                 run.synthesise(messages, *completed_with_errors, &suspended.complexity).await

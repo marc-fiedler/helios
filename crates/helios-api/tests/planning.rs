@@ -28,6 +28,11 @@ fn find<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
     events.iter().filter(|e| e["kind"] == kind).map(|e| &e["payload"]).collect()
 }
 
+/// The model of the latest agent call (the orchestrator may phrase the answer afterwards).
+fn last_worker(model: &ScriptedProvider) -> String {
+    model.calls().into_iter().rfind(|c| c.purpose == Purpose::Worker).expect("a worker call").model
+}
+
 fn catalog() -> FakeCatalog {
     FakeCatalog {
         tools: vec![tool("jira-readonly", "Read incident tickets", r#"{"url":"http://127.0.0.1:1/mcp"}"#)],
@@ -85,7 +90,7 @@ async fn planner_discovers_tools_and_an_invalid_plan_is_repaired_once() {
     // The repair round names every problem.
     let repair = calls[3].messages.last().unwrap().plain_text();
     assert!(repair.contains("agent_count") && repair.contains("made-up"), "{repair}");
-    // The worker gets the persona and the agent's task; on a first turn it is the orchestrator's model.
+    // The worker gets the persona and the agent's task, on the orchestrator's model.
     let worker = &calls[4];
     assert_eq!(worker.model, "orchestrator");
     let system = worker.messages[0].plain_text();
@@ -93,7 +98,7 @@ async fn planner_discovers_tools_and_an_invalid_plan_is_repaired_once() {
 
     let events = events(&app).await;
     assert_eq!(find(&events, "decision.plan_invalid").len(), 1);
-    assert_eq!(find(&events, "decision.model_selected")[0]["reason"], "rotation");
+    assert_eq!(find(&events, "decision.model_selected")[0]["reason"], "orchestrator");
     assert_eq!(find(&events, "tool.called").len(), 2);
     let pool = app.pool().await;
     let tools: i64 =
@@ -169,7 +174,7 @@ async fn an_uncensored_agent_needs_an_uncensored_model() {
     app.configure_more("raw-model").await;
     let (status, completion) = ask(&app).await;
     assert_eq!(status, StatusCode::OK, "{completion}");
-    assert_eq!(model.calls().last().unwrap().model, "raw-model");
+    assert_eq!(last_worker(&model), "raw-model");
     assert_eq!(find(&events(&app).await, "decision.model_selected")[0]["reason"], "uncensored");
     app.drop_database().await;
 }
@@ -180,24 +185,24 @@ async fn any_available_model_serves_agents_and_suspended_or_spent_ones_do_not() 
     let model = planner((0..8).map(|_| text(simple_plan().to_string())).collect());
     let app = common::app_with(catalog(), Some(model.clone()), &[]).await;
     let ids = app.configure(&[("orchestrator", true), ("second", true)]).await;
-    let worker = || model.calls().last().unwrap().model.clone();
+    let worker = || last_worker(&model);
 
-    // They take turns, the orchestrator's model first.
-    let mut served = Vec::new();
+    // The orchestrator's model is awake anyway: it serves every time, nothing else is woken.
     for _ in 0..3 {
-        assert_eq!(ask(&app).await.0, StatusCode::OK);
-        served.push(worker());
-    }
-    assert_eq!(served, ["orchestrator", "second", "orchestrator"]);
-
-    // A suspended model is passed over.
-    let provider = app.core.list_providers().await.unwrap()[0].id;
-    let suspend = ModelUpdate { enabled: Some(false), ..Default::default() };
-    app.core.update_model(provider, ids[1], suspend).await.unwrap();
-    for _ in 0..2 {
         assert_eq!(ask(&app).await.0, StatusCode::OK);
         assert_eq!(worker(), "orchestrator");
     }
+    assert!(model.calls().iter().all(|c| c.model == "orchestrator"));
+
+    // A suspended model is passed over: here it still plans, but another one works.
+    let provider = app.core.list_providers().await.unwrap()[0].id;
+    designate(&app, ids[0], SolverPurpose::Text, &[SolverComplexity::High]).await;
+    assert_eq!(ask(&app).await.0, StatusCode::OK);
+    assert_eq!(worker(), "second");
+    let suspend = ModelUpdate { enabled: Some(false), ..Default::default() };
+    app.core.update_model(provider, ids[1], suspend).await.unwrap();
+    assert_eq!(ask(&app).await.1["error"]["code"], "no_suitable_model");
+    designate(&app, ids[0], SolverPurpose::Text, &SolverComplexity::ALL).await;
 
     // A provider without prepaid credits serves no agent.
     let pool = app.pool().await;
@@ -245,7 +250,7 @@ async fn only_a_model_of_exactly_the_purpose_and_complexity_serves_an_agent() {
     for _ in 0..3 {
         let (status, completion) = ask(&app).await;
         assert_eq!(status, StatusCode::OK, "{completion}");
-        assert_eq!(model.calls().last().unwrap().model, "high");
+        assert_eq!(last_worker(&model), "high");
     }
     let selected = events(&app).await;
     let selected = find(&selected, "decision.model_selected")[0];

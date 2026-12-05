@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::types::*;
 use crate::config::Secret;
-use crate::media::{self, Media};
+use crate::media::{self, Media, MediaKind};
 
 const RETRY_DELAY: Duration = Duration::from_millis(800);
 /// Retries of an HTTP 503 where [`OpenAiCompat::waking_up`] applies; the n-th waits n steps.
@@ -343,6 +343,44 @@ impl OpenAiCompat {
         }
     }
 
+    /// Text to picture over `/images/generations`. The prompt is all that is sent: a picture model
+    /// reads everything it gets as a description of the picture.
+    pub async fn generate_image(
+        &self,
+        call: &ChatCall,
+        cancel: CancellationToken,
+    ) -> Result<ChatStream, ProviderError> {
+        let prompt = call.messages.iter().rev().find(|m| m.role == Role::User).map(Message::plain_text);
+        let body = json!({
+            "model": call.model,
+            "prompt": prompt.unwrap_or_default(),
+            "response_format": "b64_json",
+        });
+        let mut request = self.http.post(format!("{}/images/generations", self.base_url)).json(&body);
+        if !self.api_key.is_empty() {
+            request = request.bearer_auth(self.api_key.expose());
+        }
+        let response = self.execute(request, self.wake_up_step, true, &cancel).await?;
+        let answer: Value = tokio::select! {
+            _ = cancel.cancelled() => return Err(ProviderError::cancelled()),
+            body = response.json::<Value>() => body.map_err(|_| {
+                ProviderError::protocol("the provider did not answer the picture request with JSON")
+            })?,
+        };
+        let pictures: Vec<Media> = answer
+            .get("data")
+            .and_then(Value::as_array)
+            .map(|data| data.iter().filter_map(|entry| Media::from_part(entry, Some(MediaKind::Image))).collect())
+            .unwrap_or_default();
+        if pictures.is_empty() {
+            return Err(ProviderError::protocol("the provider returned no picture"));
+        }
+        let mut events: Vec<Result<ChatEvent, ProviderError>> =
+            pictures.into_iter().map(|p| Ok(ChatEvent::Media(p))).collect();
+        events.push(Ok(ChatEvent::Done { finish_reason: FinishReason::Stop }));
+        Ok(Box::pin(futures::stream::iter(events)))
+    }
+
     pub async fn chat(&self, call: &ChatCall, cancel: CancellationToken) -> Result<ChatStream, ProviderError> {
         let mut request = self.http.post(format!("{}/chat/completions", self.base_url)).json(&request_body(call));
         if !self.api_key.is_empty() {
@@ -552,5 +590,33 @@ mod tests {
         assert_eq!(body["temperature"], 0.2);
         assert!(body.get("tools").is_none());
         assert!(body.get("max_tokens").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_picture_request_is_model_prompt_and_format_only() {
+        let seen: Arc<std::sync::Mutex<Option<Value>>> = Arc::default();
+        let body = seen.clone();
+        let router = axum::Router::new().route(
+            "/v1/images/generations",
+            axum::routing::post(move |axum::Json(request): axum::Json<Value>| async move {
+                *body.lock().unwrap() = Some(request);
+                axum::Json(json!({"created": 1, "data": [{"b64_json": "iVBORw0KGgo="}]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let client = OpenAiCompat::new(http_client(), &url, Secret::new(String::new()));
+        let mut call = ChatCall::new("qwen-image", Purpose::Worker, vec![Message::user("Astronaut riding a horse")]);
+        call.generate_image = true;
+        let mut stream = client.generate_image(&call, CancellationToken::new()).await.unwrap();
+
+        let ChatEvent::Media(picture) = stream.next().await.unwrap().unwrap() else { panic!("expected a picture") };
+        assert_eq!(picture.url, "data:image/png;base64,iVBORw0KGgo=");
+        assert_eq!(
+            seen.lock().unwrap().take().unwrap(),
+            json!({"model": "qwen-image", "prompt": "Astronaut riding a horse", "response_format": "b64_json"})
+        );
     }
 }

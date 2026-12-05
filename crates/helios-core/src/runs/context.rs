@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use futures::StreamExt;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -15,9 +16,10 @@ use crate::chat::request::NormalizedRequest;
 use crate::gravity::Agent;
 use crate::mcp::pool::McpPool;
 use crate::media::{self, Media};
+use crate::orchestrator::select::Probe;
 use crate::orchestrator::settings::{ResolvedModel, RunSettings};
 use crate::providers::metered::{self, CallContext, Completion};
-use crate::providers::{ChatCall, ChatStream, ProviderError, Purpose};
+use crate::providers::{ChatCall, ChatStream, ProviderError, ProviderErrorKind, Purpose};
 use crate::store::chats::{ChatRow, ProjectRow};
 use crate::trace::RunTrace;
 
@@ -145,7 +147,8 @@ impl RunContext {
             .await
     }
 
-    /// Run a call to its end, forwarding text to `on_text`, and count its tokens.
+    /// Run a call to its end, forwarding text to `on_text`, and count its tokens. `probe` sees what
+    /// the model sends as it arrives.
     #[allow(clippy::too_many_arguments)]
     pub async fn call(
         &self,
@@ -154,11 +157,37 @@ impl RunContext {
         run_agent_id: Option<Uuid>,
         cancel: CancellationToken,
         trace: &RunTrace,
+        probe: Option<Arc<Probe>>,
         on_text: impl FnMut(&str),
     ) -> Result<(Uuid, Completion), ProviderError> {
         let purpose = call.purpose;
-        let (id, stream) = self.start_call(model, call, run_agent_id, cancel, trace).await?;
-        let completion = metered::collect(stream, on_text).await?;
+        let model_id = model.model.id;
+        let app = self.app.clone();
+        let result = async {
+            let (id, stream) = self.start_call(model, call, run_agent_id, cancel, trace).await?;
+            let mut answered = false;
+            let stream: ChatStream = Box::pin(stream.inspect(move |item| {
+                if let Ok(event) = item {
+                    // Awake from its first sign of life, not only once it is done.
+                    if !std::mem::replace(&mut answered, true) {
+                        app.activity.answered(model_id);
+                    }
+                    if let Some(probe) = &probe {
+                        probe.see(event);
+                    }
+                }
+            }));
+            Ok::<_, ProviderError>((id, metered::collect(stream, on_text).await?))
+        }
+        .await;
+        match &result {
+            Ok(_) => self.app.activity.answered(model_id),
+            Err(e) if !matches!(e.kind, ProviderErrorKind::Cancelled | ProviderErrorKind::BadRequest) => {
+                self.app.activity.failed(model_id)
+            }
+            Err(_) => {}
+        }
+        let (id, completion) = result?;
         self.usage.lock().unwrap_or_else(|e| e.into_inner()).add(purpose, completion.usage);
         // The planner's answer is for Helios; everything else may hand the user files.
         if purpose != Purpose::Plan {

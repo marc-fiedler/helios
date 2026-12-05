@@ -190,6 +190,9 @@ pub struct ChatCall {
     pub sampling: Sampling,
     /// Servers a provider that runs MCP itself (CLI kinds) mounts; others get `tools` instead.
     pub mcp_servers: Vec<McpServerSpec>,
+    /// The call asks for a picture: the messages are the prompt alone. Providers with a picture
+    /// API use that instead of chat completions.
+    pub generate_image: bool,
 }
 
 impl ChatCall {
@@ -204,6 +207,7 @@ impl ChatCall {
             response_format: None,
             sampling: Sampling::default(),
             mcp_servers: Vec::new(),
+            generate_image: false,
         }
     }
 }

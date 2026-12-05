@@ -148,6 +148,7 @@ impl RunContext {
             cancel: self.cancel().clone(),
             executor: &tools,
             client_tools: Vec::new(),
+            probe: None,
         };
         let outcome = if calls_functions {
             conversation.run(call, |text| events.push(RunEvent::Delta(text.to_string()))).await

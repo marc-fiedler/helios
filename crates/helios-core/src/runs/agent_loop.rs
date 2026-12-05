@@ -1,6 +1,7 @@
 //! One agent's conversation with a model: call → tool calls → results → call, until it answers.
 //! The planner and every worker use this loop.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -10,6 +11,7 @@ use uuid::Uuid;
 
 use super::context::RunContext;
 use crate::media::Media;
+use crate::orchestrator::select::Probe;
 use crate::orchestrator::settings::ResolvedModel;
 use crate::providers::metered::Completion;
 use crate::providers::{ChatCall, Message, ProviderError, ProviderErrorKind, Role, ToolCallRequest};
@@ -56,6 +58,8 @@ pub struct Loop<'a> {
     pub executor: &'a dyn ToolExecutor,
     /// Names the client executes: a call to one ends the loop.
     pub client_tools: Vec<String>,
+    /// Watches a model that can still be replaced.
+    pub probe: Option<Arc<Probe>>,
 }
 
 pub struct LoopOutcome {
@@ -84,14 +88,22 @@ impl Loop<'_> {
             let separate = wrote_text;
             let (call_id, mut completion) = self
                 .run
-                .call(self.model, call.clone(), self.run_agent_id, self.cancel.clone(), self.trace, |text| {
-                    // Text of a new round must not stick to the previous one.
-                    if std::mem::replace(&mut first, false) && separate {
-                        on_text("\n\n");
-                    }
-                    wrote_text = true;
-                    on_text(text);
-                })
+                .call(
+                    self.model,
+                    call.clone(),
+                    self.run_agent_id,
+                    self.cancel.clone(),
+                    self.trace,
+                    self.probe.clone(),
+                    |text| {
+                        // Text of a new round must not stick to the previous one.
+                        if std::mem::replace(&mut first, false) && separate {
+                            on_text("\n\n");
+                        }
+                        wrote_text = true;
+                        on_text(text);
+                    },
+                )
                 .await?;
             if completion.tool_calls.is_empty() {
                 return Ok(LoopOutcome { completion, tools_used, messages: call.messages });

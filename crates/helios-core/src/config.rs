@@ -74,6 +74,8 @@ pub struct Config {
     pub admin_token: Secret,
     pub max_agents: usize,
     pub max_parallel_agents: usize,
+    /// How long a worker model may send nothing before another one is tried.
+    pub model_response_timeout: Duration,
     pub agent_timeout: Duration,
     pub run_timeout: Duration,
     pub sync_wait: Duration,
@@ -140,6 +142,7 @@ impl Config {
             admin_token: Secret::new(env.string("HELIOS_ADMIN_TOKEN", "")),
             max_agents: env.positive("HELIOS_MAX_AGENTS", 8)? as usize,
             max_parallel_agents: env.positive("HELIOS_MAX_PARALLEL_AGENTS", 4)? as usize,
+            model_response_timeout: env.positive_secs("HELIOS_MODEL_RESPONSE_TIMEOUT_SECS", 240)?,
             agent_timeout: env.positive_secs("HELIOS_AGENT_TIMEOUT_SECS", 600)?,
             run_timeout: env.positive_secs("HELIOS_RUN_TIMEOUT_SECS", 1800)?,
             sync_wait: env.secs("HELIOS_SYNC_WAIT_SECS", 300)?,

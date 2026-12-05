@@ -1,9 +1,10 @@
-//! A COMPLEX run: acknowledge while the workers start, execute the graph, synthesise.
+//! A delegated run: execute the workers' graph, then the orchestrator phrases the answer. A COMPLEX
+//! request is acknowledged while the workers start.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -17,8 +18,8 @@ use super::scheduler::{Limits, Node, Schedule, schedule};
 use super::suspend::{Stage, Suspended};
 use crate::error::{Error, Result};
 use crate::mcp::toolset::McpToolset;
-use crate::memory::Snippet;
-use crate::orchestrator::plan::Plan;
+use crate::memory::{Snippet, context_block};
+use crate::orchestrator::plan::{Complexity, Plan};
 use crate::orchestrator::prompts;
 use crate::providers::{ChatCall, FinishReason, Message, Purpose};
 
@@ -33,7 +34,7 @@ impl RunContext {
         let call = ChatCall::new("", Purpose::Ack, messages);
         let events = &self.handle.events;
         let result = self
-            .call(&self.settings.orchestrator, call, None, self.cancel().clone(), &span.trace, |text| {
+            .call(&self.settings.orchestrator, call, None, self.cancel().clone(), &span.trace, None, |text| {
                 events.push(RunEvent::Delta(text.to_string()));
             })
             .await;
@@ -59,7 +60,6 @@ impl RunContext {
         &self,
         plan: &Plan,
         ids: &[Uuid],
-        memory: &[Snippet],
         deadline: Instant,
     ) -> (Schedule, HashMap<u32, AgentFacts>) {
         let span = self.trace.span("execute");
@@ -82,19 +82,13 @@ impl RunContext {
                 let (index, id) = by_step[&step];
                 let agent = &plan.agents[index];
                 let span = trace.span(format!("agent {step} {}", agent.role));
-                let inputs: Vec<Value> = {
+                // The results alone: who produced them is none of the worker's business.
+                let inputs: Vec<String> = {
                     let outputs = outputs.lock().unwrap_or_else(|e| e.into_inner());
-                    agent
-                        .wait_for_agent
-                        .iter()
-                        .filter_map(|dependency| {
-                            let role = &plan.agents[by_step.get(dependency)?.0].role;
-                            Some(json!({ "step": dependency, "role": role, "output": outputs.get(dependency)? }))
-                        })
-                        .collect()
+                    agent.wait_for_agent.iter().filter_map(|dependency| outputs.get(dependency).cloned()).collect()
                 };
                 let started = Instant::now();
-                let result = self.worker(agent, id, Value::Array(inputs), memory, &span.trace, cancel).await;
+                let result = self.worker(agent, id, &inputs, &span.trace, cancel).await;
                 let mut entry = AgentFacts { duration_ms: started.elapsed().as_millis() as u64, ..Default::default() };
                 let result = result.map(|(output, tools_used)| {
                     entry.tools_used = tools_used;
@@ -156,6 +150,7 @@ impl RunContext {
             cancel: self.cancel().clone(),
             executor: &no_server_tools,
             client_tools,
+            probe: None,
         };
         let result = conversation
             .run(call, |text| {
@@ -184,15 +179,20 @@ impl RunContext {
         })
     }
 
-    pub(crate) async fn complex(
+    pub(crate) async fn delegate(
         &self,
         plan: &Plan,
         ids: &[Uuid],
         memory: &[Snippet],
         deadline: Instant,
     ) -> Result<Outcome> {
-        self.status(RunStatus::Acknowledging).await;
-        let (_, (done, facts)) = tokio::join!(self.acknowledge(plan), self.execute_agents(plan, ids, memory, deadline));
+        let (done, facts) = if plan.complexity == Complexity::Complex {
+            self.status(RunStatus::Acknowledging).await;
+            tokio::join!(self.acknowledge(plan), self.execute_agents(plan, ids, deadline)).1
+        } else {
+            self.status(RunStatus::Executing).await;
+            self.execute_agents(plan, ids, deadline).await
+        };
         if self.cancel().is_cancelled() {
             return Err(Error::Internal("cancelled".into()));
         }
@@ -206,7 +206,12 @@ impl RunContext {
         self.app.store.set_run_aggregate(self.run_id(), &redacted).await?;
         let failed = completed_with_errors(plan, &done);
 
-        let mut messages = vec![Message::system(prompts::synthesis(&self.agent, self.request.instructions.as_deref()))];
+        let mut system = prompts::synthesis(&self.agent, self.request.instructions.as_deref());
+        if let Some(context) = context_block(memory) {
+            system.push_str("\n\n");
+            system.push_str(&context);
+        }
+        let mut messages = vec![Message::system(system)];
         messages.extend(self.request.history.iter().cloned());
         messages.push(Message::user(format!("Work results:\n```json\n{aggregate}\n```")));
         let synthesis = self.synthesise(messages, failed, plan.complexity.as_str());

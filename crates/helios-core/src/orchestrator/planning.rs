@@ -35,7 +35,9 @@ impl RunContext {
             self.agent.meta.name, self.agent.meta.description
         ));
         if !self.request.tools.is_empty() {
-            system.push_str("\n\nThe client offers these tools of its own to the answering agent:\n");
+            system.push_str(
+                "\n\nThe client offers these tools of its own. Only your final answer can call them, workers cannot:\n",
+            );
             for tool in &self.request.tools {
                 system.push_str(&format!("- {} — {}\n", tool.name, tool.description));
             }
@@ -84,6 +86,8 @@ impl RunContext {
         });
         system.push_str("\n\n");
         system.push_str(&prompts::topics(&known));
+        system.push_str("\n\n");
+        system.push_str(prompts::handover());
         if !calls_functions {
             system.push_str(&self.tool_catalog().await);
         }
@@ -105,6 +109,7 @@ impl RunContext {
             cancel: self.cancel().clone(),
             executor: &tools,
             client_tools: Vec::new(),
+            probe: None,
         };
 
         let repairs = self.app.config.plan_repair_attempts;

@@ -93,6 +93,10 @@ themselves.
 | `token` | yes | HF access token (`hf_…`) |
 
 - Chat via the shared `OpenAiCompatClient` (SSE streaming, `tools`, `response_format`).
+- **Pictures** (an agent with `solver_purpose` `image`): `POST {base}/images/generations` with
+  exactly `{"model": "<model_id>", "prompt": "…", "response_format": "b64_json"}`. The pictures are
+  read from `data[].b64_json` (or `data[].url`); an answer without one fails the call. No persona,
+  history, tools or sampling parameters are sent. The same 503 wake-up retries apply.
 - Dedicated endpoints usually serve one model; the list then has one entry.
 - **HTTP 503 means the endpoint is waking up** (scale to zero): chat calls and the model list are
   retried 5 times, waiting 10, 20, 30, 40 and 50 s (150 s in all), without reporting an error. Only

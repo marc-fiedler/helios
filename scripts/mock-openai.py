@@ -26,7 +26,7 @@ def text_of(message):
     return content
 
 
-def agent(step, role, waits, blocks):
+def agent(step, role, waits, blocks, request_text):
     return {
         "step": step,
         "role": role,
@@ -35,7 +35,7 @@ def agent(step, role, waits, blocks):
         "solver_complexity": "low",
         "requires_uncensored": False,
         "blocks_task_completion": blocks,
-        "system_prompt": f"You are the {role}. Do your part of the task.",
+        "system_prompt": f"You are the {role}. Do your part of the task: {request_text[-300:]}",
         "allowed_tools": [],
     }
 
@@ -43,9 +43,9 @@ def agent(step, role, waits, blocks):
 def plan(request_text):
     complex_ = "complex" in request_text.lower()
     agents = (
-        [agent(1, "researcher", [], False), agent(2, "synthesizer", [1], True)]
+        [agent(1, "researcher", [], False, request_text), agent(2, "synthesizer", [1], True, request_text)]
         if complex_
-        else [agent(1, "assistant", [], True)]
+        else [agent(1, "assistant", [], True, request_text)]
     )
     return {
         "complexity": "COMPLEX" if complex_ else "SIMPLE",
@@ -68,7 +68,7 @@ def reply(body):
     all_user = " ".join(users).lower()
 
     if "HELIOS PLANNING PROTOCOL" in system:
-        return json.dumps(plan(all_user)), []
+        return json.dumps(plan(text_of({"content": last_user}).lower())), []
     if "helios_cancel_run" in tools:
         if tool_results:
             return "Understood, I have stopped the task." if "stop" in all_user else "Here is where things stand.", []
@@ -77,8 +77,8 @@ def reply(body):
         return "", [("helios_run_status", {})]
     if "You are acknowledging a request" in system:
         return "I will take care of that for you.", []
-    if "Helios worker rules" in system:
-        if "slow" in all_user:
+    if "## Working rules" in system:
+        if "slow" in system.lower():
             time.sleep(4)
         return "Worker result: done.", []
     if "get_weather" in tools and "weather" in last_user.lower() and not tool_results:

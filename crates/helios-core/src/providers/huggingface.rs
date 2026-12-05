@@ -96,6 +96,9 @@ impl LlmProvider for HuggingFace {
     }
 
     async fn chat(&self, call: ChatCall, cancel: CancellationToken) -> Result<ChatStream, ProviderError> {
+        if call.generate_image {
+            return self.client.generate_image(&call, cancel).await;
+        }
         self.client.chat(&call, cancel).await
     }
 }
