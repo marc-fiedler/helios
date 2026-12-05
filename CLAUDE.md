@@ -21,7 +21,7 @@ Neighbours (all snakeNet.org services, all local in development):
 | **Singularity** (`~/Documents/workspace/apps/singularity`, Rust) | Chat history per project (one Qdrant collection `helios-project-<project>`), retrieval of earlier context | gRPC `singularity.v1.SingularityService` on `:8421` (`IngestDialog`, `Search`) |
 | LLM providers | Hugging Face endpoints, OpenAI Codex CLI, Claude Code CLI, Google AI Studio | HTTP (OpenAI-compatible) or CLI subprocess |
 
-## Commands (available once phase 0 of the plan is done)
+## Commands
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -29,9 +29,10 @@ cargo run -p helios-server -- serve            # API + SPA on 127.0.0.1:8440
 cargo run -p helios-server -- openapi          # print OpenAPI JSON (no services needed)
 cargo run -p helios-server -- gen-key          # print a fresh HELIOS_SECRET_KEY
 cargo test --workspace                         # unit tests
-cargo test -p helios-core --test integration -- --ignored --test-threads=1   # live services
+scripts/test-live.sh                           # also the #[ignore] tests (PostgreSQL; docs/HOW_TO_TEST.md)
+scripts/dev-stack.sh                           # server + stand-ins for Gravity and Singularity
 scripts/smoke-test.sh                          # end to end against a running server
-cargo clippy --workspace --all-targets && cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all --check
 cd web && npm install && npm run build         # SPA → web/dist
 ```
 
@@ -135,10 +136,29 @@ surface `/v1`, admin surface `/api/v1`) ← `crates/helios-server` (the `helios`
 | 2026-12-04 | Provider credentials AES-256-GCM encrypted in PostgreSQL, write-only over the API | credentials must be "addable and savable", never readable back |
 | 2026-12-04 | Traces are a product feature: `trace_events` table + Traces page, plus structured `tracing` logs | brief: every interaction and decision traceable per user/project/chat |
 | 2026-12-04 | Palette "Photosphere": gold primary, prominence-orange flare, solar-wind periwinkle halo — **provisional** | mix of Gravity (blue/violet) and Singularity (violet/amber) shifted towards a star; awaits confirmation |
+| 2026-12-05 | Orchestrator and API tests need PostgreSQL and are `#[ignore]`d; every other dependency is an in-process fake | the store is concrete SQL, not a trait; a second in-memory store would test the fake, not Helios |
+| 2026-12-05 | A resent history only truncates the stored transcript on a regenerate or an edited user turn; other differences append what is unknown | status questions land in a chat before a long run's answer: strict position matching deleted that answer on the next turn |
+| 2026-12-05 | `logprobs: false` and `modalities: ["text"]` are accepted; the usage chunk of a stream is separate, with empty `choices` | OpenAI compatibility: SDKs send these, and OpenAI streams usage that way |
+| 2026-12-05 | Legacy SSE MCP servers are "not mountable" | rmcp 3.9 has no SSE client transport |
+| 2026-12-05 | A granted MCP server that cannot be used fails that agent | a worker without its data would invent it |
+| 2026-12-05 | Every agent failing still ends in a synthesis with `completed_with_errors` | ORCHESTRATOR §6.2 and §8; the state diagram said `failed` |
+| 2026-12-05 | CLI providers: no function calling. The planner gets the MCP catalog in its prompt; control turns answer with a JSON verdict; client tools are not offered (`decision.client_tools_unsupported`) | the CLIs run their own tool loop and cannot call Helios's functions |
+| 2026-12-05 | `helios_cancel_run` needs a quote of the user's message that contains a stop word | the model detects intent; this only stops a confused model from destroying work |
+| 2026-12-05 | Claude Code runs with `--tools ""`; Codex with its shell, exec, app and plugin features disabled but `code_mode_host` on | spikes S1/S2: no file access either way, and Codex reaches MCP through code mode |
+| 2026-12-05 | `${Nebula…}` placeholders in **private** MCP Tools are refused | a Tool body picks both the secret and the server it is sent to; a caller sees their own private Tools |
+| 2026-12-05 | No `NebulaSecretResolver` yet | spike S4: mapping and trust model need an owner's decision |
+| 2026-12-05 | Stored messages, titles, plans, answers and suspended state are redacted (hashes are of the original); `rmcp` logging is capped at `warn` | the redaction audit found vault values in titles and, at debug level, tool arguments in logs |
+| 2026-12-05 | Added `DELETE /api/v1/orchestrator`, `HELIOS_MAX_RUNS_PER_USER` (3) and the run endpoints' own auth | reset for the smoke test; hardening; CHAT_API §6 needs callers to see their runs |
+| 2026-12-05 | Quotas: Claude from its calls, Codex polled through `codex app-server`, Hugging Face "unknown" | spikes S1–S3 |
 
 ## Open items
 
 - Confirm the provisional palette (`docs/DESIGN_GUIDELINE.md`).
-- Spikes listed in `docs/IMPLEMENTATION_PLAN.md` §Spikes: quota sources for Claude Code / Codex,
-  Hugging Face credit balance, Nebula secret resolution API.
+- **Secrets and trust:** anyone who can publish an internal or public MCP Tool in Gravity can have a
+  `${Nebula…}` secret sent to a server of their choice. Decide on an allowlist before relying on it
+  (`docs/spikes/S4-nebula.md`).
+- Verify against a real Gravity, Singularity, Hugging Face and Google AI Studio account, and the CLI
+  auth modes other than `login` (`docs/HOW_TO_TEST.md`).
+- `docs/HELOIS_MASTERPROMPT.md` (the original brief) is referenced but not in the repository.
+- Memory re-embeds the whole transcript on every turn (INTEGRATIONS §3.2).
 - Gravity's gRPC catalog has no "who am I" call; `user_fp` is a key fingerprint, not a person.

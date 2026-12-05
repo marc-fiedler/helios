@@ -77,6 +77,8 @@ helios/
 │   │       ├── gravity.rs        `Catalog` trait + gRPC impl + short TTL cache
 │   │       ├── memory.rs         `Memory` trait + Singularity gRPC impl (IngestDialog, Search)
 │   │       ├── projects.rs       project + chat resolution, collection naming
+│   │       ├── models.rs         Gravity Agents as OpenAI models
+│   │       ├── traces.rs         reading traces; retention.rs the janitor; status.rs
 │   │       ├── chat/             OpenAI wire types, request normalisation, SSE chunk building
 │   │       ├── orchestrator/     protocol, plan schema + validation, prompts, control intents
 │   │       ├── runs/             RunManager, DAG scheduler, worker execution, aggregation
@@ -321,8 +323,14 @@ Notes:
 
 - `user_fp` = first 16 bytes of `HMAC-SHA256(HELIOS_SECRET_KEY, access_key)`, hex. It groups
   activity per caller without storing the key. Rotating the secret key starts new fingerprints.
-- `messages` keeps what the client saw (user turns, final assistant turns, client tool calls).
-  Internal worker traffic lives in `llm_calls`, `tool_calls` and `trace_events`.
+- `messages` keeps what the client saw (user turns, final assistant turns, client tool calls),
+  redacted; `content_hash` is of the original. Internal worker traffic lives in `llm_calls`,
+  `tool_calls` and `trace_events`.
+- The migration is the authority on columns. Beyond the diagram: `chats.pending_run_id` (an answer
+  nobody received), `runs.{project_id, user_fp, agent_id, agent_name, suspended, final_text,
+  error_code, prompt_tokens, completion_tokens}`, `run_agents.{wait_for, blocks, model_name, error,
+  started_at, finished_at}`, `llm_calls.{provider_id, provider_name, model_name, cached_tokens,
+  cli_version}`, `messages.{tool_call_id, content_hash}`, `tool_calls.{run_id, run_agent_id}`.
 - `runs.plan` is the validated plan; the raw model output (incl. invalid attempts) is in the trace.
 
 ## 7. HTTP surfaces
@@ -331,7 +339,7 @@ Notes:
 |---|---|---|---|
 | `/v1/chat/completions`, `/v1/models` | OpenAI-compatible chat | `x-access-key` (or `Authorization: Bearer`) → Gravity | [CHAT_API.md](CHAT_API.md) |
 | `/api/v1/providers…`, `/api/v1/provider-kinds` | provider + model CRUD, test connection, model discovery, stats | admin | [PROVIDERS.md](PROVIDERS.md) |
-| `/api/v1/orchestrator` | orchestrator settings | admin | [ORCHESTRATOR.md](ORCHESTRATOR.md) |
+| `/api/v1/orchestrator` | orchestrator settings (`GET`, `PUT`, `DELETE` = reset) | admin | [ORCHESTRATOR.md](ORCHESTRATOR.md) |
 | `/api/v1/runs…` | run status, cancel (also used by the chat control path) | admin, or the run's own access key | [ORCHESTRATOR.md](ORCHESTRATOR.md) |
 | `/api/v1/traces…`, `/api/v1/stats` | traces and dashboard data | admin | [OBSERVABILITY.md](OBSERVABILITY.md) |
 | `/health`, `/api/v1/status` | liveness, dependency status (Postgres, Gravity, Singularity) | none | — |
@@ -390,7 +398,9 @@ services; secrets have no defaults.
 | `HELIOS_PROJECT_COLLECTION_PREFIX` | `helios-project-` | collection = prefix + project name |
 | `HELIOS_DEFAULT_PROJECT` | `default` | project when a request names none |
 | `HELIOS_MEMORY_HITS` | `5` | earlier-context snippets fetched per request (0 = off) |
+| `HELIOS_DATABASE_MAX_CONNECTIONS` | `10` | PostgreSQL pool size |
 | `HELIOS_ADMIN_TOKEN` | empty (open) | bearer token for `/api/v1` + SPA |
+| `HELIOS_MAX_RUNS_PER_USER` | `3` | runs one caller may have working; control turns do not count |
 | `HELIOS_MAX_AGENTS` | `8` | upper bound for `agent_count` in a plan |
 | `HELIOS_MAX_PARALLEL_AGENTS` | `4` | concurrently running workers per run |
 | `HELIOS_AGENT_TIMEOUT_SECS` | `600` | per worker |
@@ -405,6 +415,8 @@ services; secrets have no defaults.
 | `HELIOS_TRACE_RETENTION_DAYS` | `30` | janitor deletes older trace events/llm/tool calls |
 | `HELIOS_QUOTA_POLL_SECS` | `300` | provider quota refresh |
 | `HELIOS_FEATURE_OPENAPI` / `_SWAGGER_UI` / `_SPA` / `_MEMORY` | `true` | surface toggles |
+| `HELIOS_SPA_DIR` | `web/dist` | built SPA |
+| `HELIOS_NEBULA__<TOOL>__<KEY>` | — | value of `${Nebula.<Tool>.<Key>}` in MCP Tool bodies |
 | `HELIOS_LOG_FORMAT` | `pretty` | `pretty` \| `json` |
 | `RUST_LOG` | `info,helios=debug` | log filter |
 
@@ -447,7 +459,8 @@ flowchart LR
     h -- "subprocess" --> cli["claude / codex CLI<br/>(installed in the image)"]
 ```
 
-One container. CLI providers need the `claude` / `codex` binaries in the image and their login state
+One container (`Dockerfile`, `deploy/compose.yaml`). On `SIGTERM`, running tasks get 30 s, the rest
+are marked `interrupted`. CLI providers need the `claude` / `codex` binaries in the image and their login state
 (or API keys as provider credentials). Runs are in-process, so run **one replica**; scaling out
 needs a shared run registry (later).
 

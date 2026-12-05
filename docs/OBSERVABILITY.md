@@ -75,7 +75,9 @@ flowchart TD
 | `run.cancelled` | by (`chat` \| `api`), user_fp |
 | `client_tool.requested` / `client_tool.resumed` | tool call ids |
 | `memory.ingested` / `memory.failed` | status, chunks, ms / error, attempt |
-| `run.finished` | status, totals (tokens per purpose, cost if known), duration |
+| `pending.delivered` | the earlier run whose answer was prefixed |
+| `decision.cancel_refused`, `decision.structured_output_off`, `decision.protocol_fallback`, `decision.protocol_loaded`, `decision.client_tools_unsupported`, `decision.tool_catalog_unavailable` | why |
+| `run.finished` | status, totals (tokens per purpose), duration |
 | `error` | code, message, where |
 
 Decisions are first-class events (`decision.*`) so the Traces page can show "why" next to "what".
@@ -89,8 +91,9 @@ Decisions are first-class events (`decision.*`) so the Traces page can show "why
 | `none` | only lengths and hashes |
 
 Independently of the policy, the redactor replaces every known secret value of the run (provider
-credentials, resolved Nebula values, the access key, the snakeNet token) with `«redacted»` before an
-event is written. The janitor deletes `trace_events`, `llm_calls` and `tool_calls` older than
+credentials, all `HELIOS_NEBULA__*` values, the access key, the snakeNet and admin tokens) with
+`«redacted»` before an event is written — and before messages, chat titles, plans, answers, agent
+outputs and tool previews are stored. `tests/redaction.rs` audits every table and the debug logs. The janitor deletes `trace_events`, `llm_calls` and `tool_calls` older than
 `HELIOS_TRACE_RETENTION_DAYS`; `runs` rows stay (they are small and feed long-term stats).
 
 ## 5. Traces API
@@ -157,7 +160,7 @@ event is written. The janitor deletes `trace_events`, `llm_calls` and `tool_call
 ## 8. Logs
 
 - `tracing` + `tracing-subscriber` with `EnvFilter`; JSON in production.
-- One `info` line per request start/end and per run state change; `debug` for LLM/tool calls;
+- One `info` line per run start and end (`rmcp` is capped at `warn`: it logs tool arguments); `debug` for LLM/tool calls;
   never prompt contents in logs (they belong in traces with the content policy).
 - Later: OpenTelemetry OTLP export of the same spans (`tracing-opentelemetry`) — the span names and
   fields above are chosen to map 1:1.

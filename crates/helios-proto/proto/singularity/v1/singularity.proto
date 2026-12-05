@@ -1,0 +1,273 @@
+// Singularity Forge gRPC API, version 1.
+//
+// Retrieval (Search, Find, Traverse) behaves exactly like the REST endpoints of the same name;
+// both call the same server code. IngestDialog stores conversation transcripts.
+//
+// Errors are gRPC statuses: INVALID_ARGUMENT, NOT_FOUND, FAILED_PRECONDITION (conflict),
+// UNAVAILABLE (database or vector store), INTERNAL. The response metadata entry
+// `singularity-code` carries the same stable code the REST API returns.
+//
+// Numbers left at 0 (limit, depth, max_nodes, max_chunks_per_document) mean "server default".
+syntax = "proto3";
+
+package singularity.v1;
+
+import "google/protobuf/timestamp.proto";
+
+service SingularityService {
+  // Hybrid semantic + keyword search across one, many or all projects.
+  rpc Search(SearchRequest) returns (SearchResponse);
+  // Fuzzy lookup of documents by title, path or URL.
+  rpc Find(FindRequest) returns (FindResponse);
+  // Breadth-first traversal of the link graph from one document.
+  rpc Traverse(TraverseRequest) returns (TraverseResponse);
+  // Add or update one dialog in the project named by project_id.
+  rpc IngestDialog(IngestDialogRequest) returns (IngestDialogResponse);
+}
+
+enum DocumentKind {
+  DOCUMENT_KIND_UNSPECIFIED = 0;
+  DOCUMENT_KIND_MARKDOWN = 1;
+  DOCUMENT_KIND_HTML = 2;
+  DOCUMENT_KIND_IMAGE = 3;
+  DOCUMENT_KIND_EMAIL = 4;
+  DOCUMENT_KIND_DIALOG = 5;
+}
+
+enum LinkKind {
+  LINK_KIND_UNSPECIFIED = 0;
+  LINK_KIND_WIKILINK = 1;
+  LINK_KIND_EMBED = 2;
+  LINK_KIND_MARKDOWN_LINK = 3;
+  LINK_KIND_IMAGE = 4;
+  LINK_KIND_HYPERLINK = 5;
+  LINK_KIND_DEEPLINK = 6;
+  LINK_KIND_REPLY = 7;
+  LINK_KIND_SENDER = 8;
+}
+
+enum Direction {
+  // Same as DIRECTION_BOTH.
+  DIRECTION_UNSPECIFIED = 0;
+  DIRECTION_OUTGOING = 1;
+  DIRECTION_INCOMING = 2;
+  DIRECTION_BOTH = 3;
+}
+
+enum ScoreKind {
+  SCORE_KIND_UNSPECIFIED = 0;
+  // Cross-encoder relevance logit (higher is better; > 0 usually means relevant).
+  SCORE_KIND_RERANK = 1;
+  // Reciprocal-rank-fusion score (only meaningful for ordering).
+  SCORE_KIND_RRF = 2;
+}
+
+// ── Search ──────────────────────────────────────────────────────────────────────
+
+message SearchRequest {
+  // Natural-language question or keywords.
+  string query = 1;
+  // Projects to search; empty = all.
+  repeated string projects = 2;
+  // Restrict to document kinds; empty = all.
+  repeated DocumentKind kinds = 3;
+  // Only chunks carrying ALL of these labels.
+  repeated string labels = 4;
+  // Maximum hits (1-50, default 10).
+  uint32 limit = 5;
+  // At most this many chunks per document (default 2).
+  uint32 max_chunks_per_document = 6;
+  // Cross-encoder reranking (default: on when enabled server-side).
+  optional bool rerank = 7;
+  // Also match pictures by visual content (default: on when kinds is only IMAGE).
+  optional bool visual = 8;
+  // Attach each hit's directly linked documents (default true).
+  optional bool include_related = 9;
+}
+
+message SearchResponse {
+  string query = 1;
+  repeated string projects_searched = 2;
+  bool reranked = 3;
+  repeated SearchHit hits = 4;
+  uint64 elapsed_ms = 5;
+}
+
+message SearchHit {
+  uint32 rank = 1;
+  float score = 2;
+  ScoreKind score_kind = 3;
+  string project = 4;
+  string document_id = 5;
+  DocumentKind kind = 6;
+  string title = 7;
+  repeated string heading_path = 8;
+  optional string anchor = 9;
+  // The matching chunk (for pictures: the caption).
+  string text = 10;
+  uint32 chunk_index = 11;
+  uint32 chunk_count = 12;
+  string source_key = 13;
+  optional string source_path = 14;
+  optional string url = 15;
+  repeated string labels = 16;
+  // REST path of the raw bytes (pictures only).
+  optional string raw_url = 17;
+  // Emails only.
+  EmailEnvelope email = 18;
+  repeated RelatedDocument related = 19;
+}
+
+message RelatedDocument {
+  string document_id = 1;
+  string title = 2;
+  DocumentKind kind = 3;
+  LinkKind relation = 4;
+  // OUTGOING: the hit links to it. INCOMING: it links to the hit.
+  Direction direction = 5;
+  optional string anchor = 6;
+}
+
+message Person {
+  optional string name = 1;
+  string address = 2;
+}
+
+message EmailAttachment {
+  string filename = 1;
+  string content_type = 2;
+  uint64 size = 3;
+  optional string picture_path = 4;
+}
+
+message EmailEnvelope {
+  optional string message_id = 1;
+  string subject = 2;
+  repeated Person from = 3;
+  repeated Person to = 4;
+  repeated Person cc = 5;
+  repeated Person bcc = 6;
+  repeated Person reply_to = 7;
+  // RFC 3339, from the Date header.
+  optional string date = 8;
+  repeated string in_reply_to = 9;
+  repeated string references = 10;
+  optional string thread_id = 11;
+  repeated EmailAttachment attachments = 12;
+}
+
+// ── Find ────────────────────────────────────────────────────────────────────────
+
+message FindRequest {
+  // (Part of) a title, path or URL.
+  string query = 1;
+  repeated string projects = 2;
+  repeated DocumentKind kinds = 3;
+  // Default 10, max 100.
+  uint32 limit = 4;
+}
+
+message FindResponse {
+  repeated DocumentMatch matches = 1;
+}
+
+message DocumentMatch {
+  DocumentSummary document = 1;
+  // Title/path similarity in [0, 1].
+  float score = 2;
+}
+
+message DocumentSummary {
+  string id = 1;
+  string project = 2;
+  DocumentKind kind = 3;
+  string title = 4;
+  string source_key = 5;
+  optional string source_path = 6;
+  optional string url = 7;
+  repeated string labels = 8;
+  uint32 chunk_count = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+// ── Traversal ───────────────────────────────────────────────────────────────────
+
+message TraverseRequest {
+  // Start document (UUID).
+  string document_id = 1;
+  // Hops to follow (1-3, default 1).
+  uint32 depth = 2;
+  Direction direction = 3;
+  // Only follow these link kinds; empty = all.
+  repeated LinkKind link_kinds = 4;
+  // Default 50, max 200.
+  uint32 max_nodes = 5;
+}
+
+message TraverseResponse {
+  string root = 1;
+  repeated GraphNode nodes = 2;
+  repeated GraphEdge edges = 3;
+  // True when max_nodes stopped the traversal early.
+  bool truncated = 4;
+}
+
+message GraphNode {
+  DocumentSummary document = 1;
+  // Hops from the start document.
+  uint32 depth = 2;
+}
+
+message GraphEdge {
+  string source = 1;
+  string target = 2;
+  LinkKind kind = 3;
+  optional string anchor = 4;
+  optional string label = 5;
+}
+
+// ── Dialog ingestion ────────────────────────────────────────────────────────────
+
+message IngestDialogRequest {
+  // Project ID. The dialog is stored in the Qdrant collection of this name, which is created on
+  // first use. 1-64 ASCII letters, digits, '-' or '_'; case-insensitive.
+  string project_id = 1;
+  // Your identifier of the conversation. Sending the same id again REPLACES the stored
+  // transcript, so always send all turns.
+  string dialog_id = 2;
+  // The complete transcript, oldest turn first.
+  repeated DialogTurn turns = 3;
+  // Default: the beginning of the first turn.
+  optional string title = 4;
+  repeated string labels = 5;
+  optional string external_id = 6;
+  // Re-embed even when nothing changed.
+  bool force = 7;
+}
+
+message DialogTurn {
+  // Name or role, e.g. "user" or "assistant".
+  string speaker = 1;
+  // Plain text or Markdown.
+  string content = 2;
+  google.protobuf.Timestamp timestamp = 3;
+}
+
+enum IngestStatus {
+  INGEST_STATUS_UNSPECIFIED = 0;
+  INGEST_STATUS_CREATED = 1;
+  INGEST_STATUS_UPDATED = 2;
+  INGEST_STATUS_UNCHANGED = 3;
+}
+
+message IngestDialogResponse {
+  string project = 1;
+  string collection = 2;
+  bool project_created = 3;
+  string document_id = 4;
+  string source_key = 5;
+  IngestStatus status = 6;
+  uint32 chunks = 7;
+  uint32 links = 8;
+  uint64 elapsed_ms = 9;
+}

@@ -30,7 +30,7 @@ stateDiagram-v2
     executing --> executing: agent finished → start ready agents
     executing --> synthesizing: all agents finished
     executing --> cancelled: stop requested
-    executing --> failed: run timeout / every agent failed
+    executing --> synthesizing: run timeout (partial results)
     executing_simple --> awaiting_client_tool: model asked for a client tool
     synthesizing --> awaiting_client_tool: model asked for a client tool
     awaiting_client_tool --> synthesizing: tool results received
@@ -172,6 +172,11 @@ everything. Each attempt, its raw output and its error list are trace events.
 "Mountable" means: the MCP Tool body normalises to a known transport, stdio is allowed if needed,
 and all `${Nebula…}` placeholders resolve (see [INTEGRATIONS.md](INTEGRATIONS.md) §4).
 
+Providers without function calling (the CLI kinds) cannot call the two discovery functions: Helios
+lists the caller's MCP servers (up to 50) in the planning prompt instead. If a provider refuses the
+response schema together with tools (HTTP 400), the call is repeated without the schema
+(`decision.structured_output_off`).
+
 ## 5. Model selection per agent
 
 ```mermaid
@@ -304,8 +309,12 @@ sequenceDiagram
 ```
 
 - Intent detection is done by the orchestrator model through its tool choice — no keyword lists.
-  `helios_cancel_run` requires a `confirm_phrase` argument quoting the user's request to stop; the
-  call is refused (and traced) if the user's message does not plausibly ask to stop.
+  `helios_cancel_run` requires a `confirm_phrase` argument quoting the user's request to stop. As a
+  guard (not as detection) the call is refused and traced unless the phrase is the user's own words
+  and contains a stop word.
+- A model without function calling answers with a JSON verdict `{intent, confirm_phrase, reply}`;
+  the same guard applies.
+- A control turn is a run of its own (it never counts as the chat's active run).
 - REST equivalents: `GET /api/v1/runs/{id}`, `POST /api/v1/runs/{id}/cancel`.
 
 ## 8. Cancellation, timeouts, failures
@@ -317,6 +326,8 @@ sequenceDiagram
 | run timeout | remaining agents cancelled; synthesis with partial results; status `completed_with_errors` |
 | provider error | one retry with backoff for 429/5xx/connection errors; then the call fails |
 | client disconnect | nothing — the run continues (CHAT_API §6.3) |
+| granted MCP server unusable | that agent `failed` (`decision.tool_rejected`) |
+| shutdown | runs get 30 s, then `interrupted` |
 
 ## 9. Where the code lives
 
@@ -330,3 +341,8 @@ sequenceDiagram
 | `runs/scheduler.rs` | DAG scheduler, parallelism, skip propagation |
 | `runs/worker.rs` | one worker: model selection, MCP mounting, tool loop, output capture |
 | `runs/aggregate.rs` | aggregate JSON |
+| `runs/execute.rs`, `simple.rs`, `complex.rs` | the life of a run and its two shapes |
+| `runs/agent_loop.rs` | call → tool → call, shared by planner and workers |
+| `runs/control_turn.rs`, `control.rs` | status/stop from the chat; snapshot, cancel, shutdown |
+| `runs/suspend.rs` | client-side tools |
+| `orchestrator/planning.rs`, `grants.rs`, `select.rs` | planning call, tool mounting, model selection |

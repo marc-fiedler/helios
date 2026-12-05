@@ -1,0 +1,19 @@
+# Helios next to the other snakeNet.org services. Runs live in one process: keep one replica.
+# Provide HELIOS_SECRET_KEY, HELIOS_SNAKENET_TOKEN and HELIOS_ADMIN_TOKEN through the environment.
+services:
+  helios:
+    image: helios:latest
+    build: ..
+    ports:
+      - "8440:8440"
+    environment:
+      HELIOS_DATABASE_URL: ${HELIOS_DATABASE_URL:-postgres://helios:helios@host.docker.internal:5432/helios}
+      HELIOS_SECRET_KEY: ${HELIOS_SECRET_KEY:?set HELIOS_SECRET_KEY (helios gen-key)}
+      HELIOS_SNAKENET_TOKEN: ${HELIOS_SNAKENET_TOKEN:?set HELIOS_SNAKENET_TOKEN}
+      # The container listens on all interfaces: never run it without an admin token.
+      HELIOS_ADMIN_TOKEN: ${HELIOS_ADMIN_TOKEN:?set HELIOS_ADMIN_TOKEN}
+      HELIOS_GRAVITY_GRPC_URL: ${HELIOS_GRAVITY_GRPC_URL:-http://host.docker.internal:50051}
+      HELIOS_SINGULARITY_GRPC_URL: ${HELIOS_SINGULARITY_GRPC_URL:-http://host.docker.internal:8421}
+    stop_grace_period: 45s
+    deploy:
+      replicas: 1

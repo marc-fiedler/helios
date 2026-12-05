@@ -1,5 +1,8 @@
 # Helios — Implementation Plan
 
+> **Status 2026-12-05:** phases 0–16 are implemented. Where they differ from this plan, the
+> decision log in `CLAUDE.md` and the topic docs say how. This file is kept as the build record.
+
 Written for an implementing agent (Claude Sonnet) working phase by phase. Each phase is small,
 ends green, and leaves a working service. Do them **in order**; a phase may only start when the
 previous one meets its acceptance criteria.

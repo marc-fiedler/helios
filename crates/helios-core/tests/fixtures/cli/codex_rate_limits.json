@@ -1,0 +1,1 @@
+{"id": 2, "result": {"ordinaryUsageAllowed": true, "rateLimits": {"limitId": "codex", "primary": {"usedPercent": 37, "windowDurationMins": 300, "resetsAt": 1796441999}, "secondary": {"usedPercent": 61, "windowDurationMins": 10080, "resetsAt": 1797028799}, "credits": {"hasCredits": false, "unlimited": false, "balance": "0"}, "planType": "plus", "rateLimitReachedType": null}}}

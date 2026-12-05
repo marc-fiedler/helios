@@ -1,0 +1,75 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/helios-proto",
+    "crates/helios-core",
+    "crates/helios-api",
+    "crates/helios-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "LicenseRef-Proprietary"
+authors = ["Marc Fiedler <marc@snakenet.org>"]
+
+[workspace.dependencies]
+# Internal crates
+helios-proto = { path = "crates/helios-proto" }
+helios-core = { path = "crates/helios-core" }
+helios-api = { path = "crates/helios-api" }
+
+# Async + HTTP
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "signal", "sync", "fs", "time", "process", "io-util", "net"] }
+tokio-util = "0.7"
+tokio-stream = { version = "0.1", features = ["net", "sync"] }
+futures = "0.3"
+async-stream = "0.3"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["macros"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["trace", "fs", "limit"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+eventsource-stream = "0.2"
+
+# gRPC (protox compiles the .proto files in Rust: no `protoc` binary needed)
+tonic = "0.14"
+tonic-prost = "0.14"
+tonic-prost-build = "0.14"
+prost = "0.14"
+prost-types = "0.14"
+protox = "0.10"
+
+# Serialization + schemas
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+utoipa = { version = "6", features = ["axum_extras", "uuid", "chrono"] }
+utoipa-axum = "0.3"
+utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"] }
+schemars = { version = "1", features = ["uuid1", "chrono04"] }
+
+# Storage
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
+
+# MCP client
+rmcp = { version = "3.9", default-features = false, features = ["client", "base64", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest"] }
+http = "1"
+libc = "0.2"
+
+# Crypto
+aes-gcm = "0.10"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+
+# Utilities
+uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+anyhow = "1"
+dotenvy = "0.15"
+clap = { version = "4", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }

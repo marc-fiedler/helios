@@ -1,0 +1,29 @@
+[package]
+name = "helios-api"
+description = "Helios HTTP surfaces (axum): the OpenAI-compatible /v1 API and the /api/v1 admin API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+helios-core.workspace = true
+axum.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
+utoipa-swagger-ui.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+futures.workspace = true
+async-stream.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+helios-core = { workspace = true, features = ["testing"] }
+sqlx.workspace = true
+uuid.workspace = true
+tracing-subscriber.workspace = true

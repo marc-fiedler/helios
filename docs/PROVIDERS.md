@@ -77,7 +77,7 @@ themselves.
 
 | Kind | `kind` | Transport | Model list | Tool loop | Quota shown |
 |---|---|---|---|---|---|
-| Hugging Face Endpoint | `huggingface` | HTTPS, OpenAI-compatible `/v1/chat/completions` | `GET {base}/v1/models` | Helios | credits left (spike S3) |
+| Hugging Face Endpoint | `huggingface` | HTTPS, OpenAI-compatible `/v1/chat/completions` | `GET {base}/v1/models` | Helios | unknown (spike S3) |
 | Google AI Studio | `google_ai_studio` | HTTPS, Gemini OpenAI-compatible endpoint | `GET /v1beta/models` | Helios | none (Helios-side usage only) |
 | Claude Code CLI | `claude_code_cli` | subprocess `claude -p … --output-format stream-json` | entered manually (suggested list) | the CLI | session % / week % + reset times (spike S1) |
 | OpenAI Codex CLI | `codex_cli` | subprocess `codex exec --json` | entered manually (suggested list) | the CLI | session % / week % + reset times (spike S2) |
@@ -112,21 +112,13 @@ themselves.
 | `oauth_token` | yes | when `auth_mode = token`: value from `claude setup-token`, passed as `CLAUDE_CODE_OAUTH_TOKEN` |
 | `api_key` | yes | alternative: `ANTHROPIC_API_KEY` (API billing instead of subscription) |
 
-Invocation (per call, in a fresh scratch directory under `HELIOS_CLI_WORKDIR`):
+The exact command line, sample output and findings are in
+[spikes/S1-claude-code.md](spikes/S1-claude-code.md). In short: `claude -p --output-format
+stream-json`, **all built-in tools off** (`--tools ""`), only the granted MCP servers
+(`--strict-mcp-config`), no user settings or session files, system prompt from a file, prompt on
+stdin, one fresh scratch directory per call under `HELIOS_CLI_WORKDIR`.
 
-```bash
-claude -p --output-format stream-json --verbose \
-  --model <model_id> \
-  --system-prompt "<system>" \
-  --mcp-config <scratch>/mcp.json --strict-mcp-config \
-  --allowedTools "mcp__<server>" … \
-  --disallowedTools "Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch" \
-  --max-turns <HELIOS_MAX_TOOL_ROUNDS>
-# prompt on stdin
-```
-
-- Parses the JSONL stream: assistant text → `TextDelta`, final `result` event → `Usage` (and cost),
-  any rate-limit information → `Quota` (exact field: spike S1).
+- Text → `TextDelta`, the final `result` → `Usage`, `rate_limit_event` → `Quota`.
 - Suggested models: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-2`
   (aliases `opus`, `sonnet`, `haiku` also work). Verify the flag set against the installed CLI version
   in spike S1 — CLI flags change between releases; the runner must log the CLI version per call.
@@ -139,18 +131,10 @@ claude -p --output-format stream-json --verbose \
 | `auth_mode` | no | `login` (host's `codex login`, ChatGPT plan) or `api_key` |
 | `api_key` | yes | `OPENAI_API_KEY` when `auth_mode = api_key` |
 
-```bash
-codex exec --json --model <model_id> \
-  --sandbox read-only --skip-git-repo-check \
-  -C <scratch> \
-  -c 'mcp_servers.<name>.url="…"' …          # one entry per granted MCP server
-  [--output-schema <scratch>/schema.json]     # planning calls only
-  -                                           # prompt on stdin
-```
-
-- Parses JSONL events (`turn.completed.usage` → `Usage`; agent message items → text).
-- The system prompt is injected through a config override or prepended to the prompt with a clear
-  delimiter — confirmed in spike S2, together with where rate-limit percentages appear.
+The command line and findings are in [spikes/S2-codex.md](spikes/S2-codex.md): `codex exec --json`
+with a read-only sandbox, the shell/exec/app/plugin features disabled (verified: no file access),
+`code_mode_host` on (MCP needs it), MCP secrets passed through environment variables, the system
+prompt as `developer_instructions`.
 
 ### 2.5 CLI runner (shared)
 
@@ -164,8 +148,9 @@ flowchart LR
     done --> clean["remove scratch dir"]
 ```
 
-- Environment is cleared and rebuilt (`PATH`, `HOME`, the provider's own credential vars) so the CLI
-  never sees Helios's secrets.
+- Environment is cleared and rebuilt (`PATH`, `HOME`, `USER`, `LANG`, `TMPDIR`, the provider's own
+  credential vars) so the CLI never sees Helios's secrets. Cancel signals the whole process group.
+- Capabilities: no function calling (`tool_calls = false`); structured output yes.
 - Concurrency per provider: `config.max_concurrency` (default 2) — subscription CLIs rate-limit hard.
 - The non-text events (tool use inside the CLI) become `tool_calls` rows with `source = "mcp"` so the
   trace shows them like tool calls of API providers.
@@ -233,9 +218,9 @@ Per kind:
 
 | Kind | Quota fields | Source |
 |---|---|---|
-| `claude_code_cli` | `session_used_pct`, `session_resets_at`, `weekly_used_pct`, `weekly_resets_at` | from CLI output during calls; poller runs a minimal probe only if spike S1 finds a cheap one |
-| `codex_cli` | same four fields | from CLI output during calls (spike S2) |
-| `huggingface` | `credits_remaining` | HF billing/account API (spike S3); `null` + "unknown" in the UI until confirmed |
+| `claude_code_cli` | `session_used_pct`, `session_resets_at`, `weekly_used_pct`, `weekly_resets_at` | from CLI output during calls only (no free probe exists) |
+| `codex_cli` | same four fields | polled through `codex app-server` (`account/rateLimits/read`, no model call) |
+| `huggingface` | `credits_remaining` | no API found (spike S3): always "unknown"; a `402` is `rate_limited` |
 | `google_ai_studio` | none | AI Studio has no quota API; the card shows Helios-side usage only |
 
 When a snapshot is older than two poll intervals, the UI shows it greyed with its age — stale data

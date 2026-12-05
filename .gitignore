@@ -1,0 +1,15 @@
+# Rust
+/target/
+
+# Local configuration (copy .env.example)
+.env
+
+# SPA
+/web/node_modules/
+/web/dist/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+__pycache__/

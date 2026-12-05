@@ -64,14 +64,14 @@ Gravity's `GetRequest` supports both.
 | `model` | **required** — Agent id or name |
 | `messages` | **required** — roles `system`, `developer`, `user`, `assistant`, `tool`; `content` as string or parts (`text`, `image_url`). Client `system`/`developer` messages are appended to the persona as "client instructions", never replace it |
 | `stream` | `true` → SSE |
-| `stream_options.include_usage` | final chunk carries `usage` |
+| `stream_options.include_usage` | one extra chunk with `usage` and empty `choices` after the finish chunk, as OpenAI does |
 | `tools`, `tool_choice`, `parallel_tool_calls` | client-side tools, see §7 |
 | `temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `seed` | forwarded to the **synthesis** call (the one that speaks to the user); ignored by planning/worker calls |
 | `response_format` | forwarded to the synthesis call (`json_object`, `json_schema`) where the provider supports it; otherwise 400 `unsupported_parameter` |
 | `user` | recorded in the trace as `client_user` (free text, not an identity) |
 | `metadata` | passed through; `helios_*` keys are read (see §2) |
 | `n` | only `1`; anything else → 400 |
-| `logprobs`, `audio`, `modalities`, `prediction` | 400 `unsupported_parameter` |
+| `logprobs`, `audio`, `modalities`, `prediction` | 400 `unsupported_parameter` (`logprobs: false` and `modalities: ["text"]` are accepted) |
 
 Unknown fields are ignored (OpenAI clients add new fields over time).
 
@@ -153,7 +153,9 @@ Two conversations that start with the identical first message from the same key 
 clients that care send `x-helios-chat-id`.
 
 Helios stores the turns it has not seen yet (matched by position + content hash) and pushes the
-visible transcript to Singularity after each completed turn.
+visible transcript to Singularity after each completed turn. The stored tail is dropped only when
+the client regenerated (sent a shorter history) or edited a user turn; any other difference —
+typically a long run's answer that landed after a status question — keeps what is stored.
 
 ## 6. Long-running tasks
 
@@ -194,6 +196,10 @@ Iteration 1 (see plan phase 13):
 - When such a call returns tool calls, Helios streams them out exactly like OpenAI and the run
   enters `awaiting_client_tool`. The follow-up request carrying the `tool` messages (matched by
   `tool_call_id`) resumes the run where it stopped.
+- The follow-up must answer **all** pending calls and nothing else. A new user message instead
+  abandons the waiting run (`cancelled`, `abandoned`).
+- CLI providers cannot ask for client functions: with such a model the tools are not offered.
+- Client tool names may not start with `helios_` or contain `__`.
 - Later: workers may request client tools; the run suspends the same way.
 
 Tool names are namespaced so they cannot collide: client tools keep their names; Helios's own
@@ -215,9 +221,9 @@ OpenAI error shape on `/v1`:
 | 403 | `permission_denied` | Gravity `PERMISSION_DENIED` (user has no entitlements) |
 | 404 | `model_not_found` / `chat_not_found` | Agent not visible; chat id unknown for this key |
 | 409 | `run_conflict` | tool results for a run that is not waiting for them |
-| 429 | `rate_limited` | provider quota exhausted and no fallback model |
-| 502 | `upstream_error` | provider/Gravity/Singularity failure after retries |
-| 503 | `not_configured` | no orchestrator model saved yet |
+| 429 | `rate_limited` | provider quota or credits exhausted, or the caller has `HELIOS_MAX_RUNS_PER_USER` runs working |
+| 502 | `upstream_error` / `invalid_plan` | provider/Gravity/MCP failure after retries; no valid plan after repair |
+| 503 | `not_configured` / `no_uncensored_model` | no orchestrator model saved yet, or shutting down; the plan needs an uncensored model that is not configured |
 | 504 | `timeout` | run timeout |
 
 Once a stream has started the HTTP status is already 200, so an error arrives as one SSE event

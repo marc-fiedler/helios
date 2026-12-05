@@ -1,0 +1,124 @@
+//    (c) snakenet.org, All rights reserved
+//
+// @ai-purpose: gRPC contract for Gravity's read-only catalog of published Skills, MCP Tools and Agents.
+// @ai-context: Served by gravity.grpc_api.server on GRAVITY_GRPC_PORT. Every call needs the metadata
+//   entries `x-snakenet-token` AND `x-access-key` (a gRPC-purpose API Access Key); there is no
+//   anonymous access. Visible: items published as PUBLIC or INTERNAL, plus the key user's own PRIVATE
+//   published items; drafts never.
+//   Regenerate the Python stubs after any change — see docs/GRPC.md.
+// @ai-rules:
+//   - Never renumber or reuse field numbers; clients are generated from this file.
+//   - Read-only: no mutating RPCs.
+// @version: 2.1.0
+// @author: Marc Fiedler <marc@snakenet.org>
+// @date: 2026-12-04
+
+syntax = "proto3";
+
+package snakenet.gravity.v1;
+
+import "google/protobuf/timestamp.proto";
+
+service SkillCatalog {
+  // Full-text search plus partial name match. An empty query lists everything. `body` is left empty.
+  rpc Search(SearchRequest) returns (SearchSkillsResponse);
+  // Partial match on name and description only, name matches first. `body` is left empty.
+  rpc Discover(SearchRequest) returns (SearchSkillsResponse);
+  // One Skill with its full body.
+  rpc Get(GetRequest) returns (Skill);
+}
+
+service McpToolCatalog {
+  // Full-text search plus partial name match. An empty query lists everything. `body` is left empty.
+  rpc Search(SearchRequest) returns (SearchMcpToolsResponse);
+  // Partial match on name and description only, name matches first. `body` is left empty.
+  rpc Discover(SearchRequest) returns (SearchMcpToolsResponse);
+  // One MCP Tool with its full JSON body.
+  rpc Get(GetRequest) returns (McpTool);
+}
+
+service AgentCatalog {
+  // Partial match on name, description and system prompt. An empty query lists everything.
+  // `system_prompt` is left empty.
+  rpc Search(SearchRequest) returns (SearchAgentsResponse);
+  // Partial match on name and description only, name matches first. `system_prompt` is left empty.
+  rpc Discover(SearchRequest) returns (SearchAgentsResponse);
+  // One Agent with its full system prompt.
+  rpc Get(GetRequest) returns (Agent);
+}
+
+message SearchRequest {
+  string query = 1;
+  int32 page_size = 2;    // 0 = default (50); values above 200 are capped.
+  int32 page_offset = 3;
+}
+
+message GetRequest {
+  oneof key {
+    string id = 1;
+    string name = 2;      // exact, case-insensitive
+  }
+}
+
+// Metadata shared by every catalog item; all of it describes the PUBLISHED version.
+message ItemMetadata {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  string visibility = 4;  // "public", "internal", or "private" (own items only)
+  int32 published_version = 5;
+  string creator = 6;     // pseudonym
+  string version_author = 7;  // pseudonym of whoever saved the published version
+  google.protobuf.Timestamp created_at = 8;          // the item (UTC)
+  google.protobuf.Timestamp version_created_at = 9;  // when the published version was saved (UTC)
+}
+
+message Skill {
+  ItemMetadata metadata = 1;
+  string body = 2;        // Markdown
+  int64 views = 3;
+  int64 downloads = 4;
+}
+
+message McpTool {
+  ItemMetadata metadata = 1;
+  string body = 2;        // JSON document
+  repeated string nebula_references = 3;  // ${Nebula.<Tool>.<Key>} placeholders used in the body
+}
+
+// A Skill attached to an Agent. Only Skills visible to this caller are listed.
+message SkillReference {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  int32 published_version = 4;
+}
+
+message AgentImage {
+  string media_id = 1;
+  string name = 2;
+  string content_type = 3;
+  string path = 4;        // public HTTP path on the Gravity web host
+}
+
+message Agent {
+  ItemMetadata metadata = 1;
+  string system_prompt = 2;  // Markdown
+  repeated SkillReference skills = 3;
+  AgentImage image = 4;      // unset when the Agent has no picture
+}
+
+message SearchSkillsResponse {
+  repeated Skill skills = 1;
+  int32 total_count = 2;
+}
+
+message SearchMcpToolsResponse {
+  repeated McpTool tools = 1;
+  int32 total_count = 2;
+}
+
+message SearchAgentsResponse {
+  repeated Agent agents = 1;
+  int32 total_count = 2;
+}

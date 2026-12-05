@@ -136,8 +136,8 @@ treats one Gravity MCP Tool as one mountable server; its individual functions be
 // A — Claude/Cursor style, exactly one server
 { "mcpServers": { "jira": { "url": "https://mcp.example/jira", "headers": { "Authorization": "Bearer ${Nebula.Jira.Token}" } } } }
 
-// B — a single remote server
-{ "type": "streamable-http", "url": "https://mcp.example/jira", "headers": { … } }   // also "http", "sse"
+// B — a single remote server ("sse" is not supported: no client transport in rmcp 3.9)
+{ "type": "streamable-http", "url": "https://mcp.example/jira", "headers": { … } }   // also "http"
 
 // C — a single stdio server (only with HELIOS_MCP_ALLOW_STDIO=true)
 { "command": "uvx", "args": ["mcp-server-git", "--repository", "/data/repo"], "env": { "TOKEN": "${Nebula.Git.Token}" } }
@@ -148,7 +148,7 @@ flowchart TD
     body["Gravity MCP Tool body"] --> shape{"shape"}
     shape -- "mcpServers with 1 entry" --> one["take the entry"]
     shape -- "mcpServers with >1 entry" --> bad1["not mountable:<br/>ambiguous"]
-    shape -- "url / type" --> http["Http / Sse transport"]
+    shape -- "url / type" --> http["streamable HTTP<br/>(legacy sse: not mountable)"]
     shape -- "command" --> stdio{"HELIOS_MCP_ALLOW_STDIO?"}
     shape -- "anything else" --> bad2["not mountable:<br/>unknown shape"]
     one --> shape
@@ -168,12 +168,18 @@ tool) and fail plan validation if the tool is still granted.
 `${Nebula.<Tool>.<Key>}` is Nebula's syntax; Nebula is the snakeNet.org secret vault. Until a Nebula
 client exists, `EnvSecretResolver` resolves `${Nebula.Jira.Token}` from the environment variable
 `HELIOS_NEBULA__JIRA__TOKEN` (upper-cased, `.` → `__`). The trait stays, so a `NebulaSecretResolver`
-can replace it without touching callers (spike S4). Resolved values are registered with the tracer's
-redactor for the run.
+can replace it without touching callers ([spikes/S4-nebula.md](spikes/S4-nebula.md)). All known
+values are registered with every run's redactor.
+
+- Only `${Nebula…}` placeholders are filled; any other `${…}` makes the tool not mountable (the
+  host's environment is never expanded).
+- Non-alphanumeric characters in tool or key names become `_` in the variable name.
+- **Private MCP Tools may not use placeholders.** A body chooses both the secret and the server it
+  goes to. Anyone who can publish an internal or public MCP Tool can still reference any secret.
 
 ### 4.4 Client pool
 
-Per run, `mcp/pool.rs` opens each granted server at most once (rmcp client: streamable HTTP, SSE, or
+Per run, `mcp/pool.rs` opens each granted server at most once (rmcp client: streamable HTTP or
 child process), shares it between the run's workers, lists functions once, and closes everything when
 the run ends or is cancelled. Function call timeout 120 s; results over 32 000 chars are truncated
 for the model (full result kept in the trace when `HELIOS_TRACE_CONTENT=full`).

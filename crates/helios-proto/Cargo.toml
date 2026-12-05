@@ -1,0 +1,23 @@
+[package]
+name = "helios-proto"
+description = "Vendored gRPC contracts of Gravity and Singularity, compiled to tonic clients."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+# Also build the server traits, for the in-process fake Gravity / Singularity used by tests.
+testing = []
+
+[dependencies]
+tonic.workspace = true
+tonic-prost.workspace = true
+prost.workspace = true
+prost-types.workspace = true
+
+[build-dependencies]
+tonic-prost-build.workspace = true
+protox.workspace = true
+prost.workspace = true

@@ -1,0 +1,67 @@
+[package]
+name = "helios-core"
+description = "Helios core: configuration, storage, providers, orchestrator and run engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+# In-process fakes (ScriptedProvider, FakeCatalog, …) for tests of this and dependent crates.
+testing = [
+    "helios-proto/testing",
+    "dep:tokio-stream",
+    "dep:axum",
+    "rmcp/server",
+    "rmcp/macros",
+    "rmcp/schemars",
+    "rmcp/transport-streamable-http-server",
+]
+
+[[example]]
+name = "fake-services"
+required-features = ["testing"]
+
+[dependencies]
+helios-proto.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+dotenvy.workspace = true
+sqlx.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+tokio-util.workspace = true
+rmcp.workspace = true
+libc.workspace = true
+http.workspace = true
+tonic.workspace = true
+prost-types.workspace = true
+tokio-stream = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
+reqwest.workspace = true
+eventsource-stream.workspace = true
+async-stream.workspace = true
+aes-gcm.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+sqlx.workspace = true
+uuid.workspace = true
+serde_json.workspace = true
+axum.workspace = true
+futures.workspace = true
+tokio-util.workspace = true
+helios-core = { path = ".", features = ["testing"] }
