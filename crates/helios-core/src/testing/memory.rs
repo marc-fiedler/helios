@@ -8,7 +8,7 @@ use pb::singularity_service_server::{SingularityService, SingularityServiceServe
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::{Request, Response, Status};
 
-use crate::memory::{Dialog, IngestReport, Memory, MemoryError, MemoryHit, MemoryQuery, Turn};
+use crate::memory::{Dialog, IngestReport, Memory, MemoryError, MemoryHit, MemoryQuery, Picture, Turn};
 
 #[derive(Default)]
 pub struct FakeMemory {
@@ -39,7 +39,7 @@ impl Memory for FakeMemory {
         dialogs.retain(|d| !(d.collection == dialog.collection && d.dialog_id == dialog.dialog_id));
         let status = if dialogs.len() < before { "updated" } else { "created" };
         dialogs.push(dialog.clone());
-        Ok(IngestReport { status, chunks: dialog.turns.len() as u32 })
+        Ok(IngestReport { status, chunks: dialog.turns.len() as u32, picture_errors: Vec::new() })
     }
 
     /// Every dialog of the collection carrying all labels, regardless of the query.
@@ -122,6 +122,14 @@ impl SingularityService for Server {
                 .collect(),
             labels: r.labels,
             external_id: r.external_id.unwrap_or_default(),
+            previous: Some(r.previous_dialog_id).filter(|p| !p.is_empty()),
+            topics: r.topics,
+            topic_scope: r.topic_scope,
+            pictures: r
+                .pictures
+                .into_iter()
+                .map(|p| Picture { turn: p.turn, name: p.name, content_type: p.content_type, data: p.data })
+                .collect(),
         };
         let report = self.0.ingest_dialog(&dialog).await.map_err(|e| Status::unavailable(e.message))?;
         let status = match report.status {

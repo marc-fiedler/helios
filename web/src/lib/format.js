@@ -2,6 +2,9 @@
 export const compact = (n) =>
   n === null || n === undefined ? '–' : Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
 
+/** Tokens per second: whole numbers from 100 up, K/M beyond a thousand. */
+export const rate = (n) => (n === null || n === undefined ? '–' : compact(n >= 100 ? Math.round(n) : n));
+
 export function duration(ms) {
   if (ms === null || ms === undefined) return '–';
   if (ms < 1000) return `${Math.round(ms)}ms`;

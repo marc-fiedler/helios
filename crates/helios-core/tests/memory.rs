@@ -17,6 +17,10 @@ fn dialog(collection: &str, id: &str, user: &str) -> Dialog {
         }],
         labels: vec!["helios".into(), format!("user:{user}")],
         external_id: format!("helios:chat:{id}"),
+        previous: None,
+        topics: vec!["pelicans".into()],
+        topic_scope: user.into(),
+        pictures: Vec::new(),
     }
 }
 

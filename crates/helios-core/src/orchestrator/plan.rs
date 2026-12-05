@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const MAX_REASONING: usize = 600;
+const MAX_TOPICS: usize = 3;
+const MAX_TOPIC_CHARS: usize = 60;
 const MAX_SYSTEM_PROMPT: usize = 20_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -72,6 +74,10 @@ pub struct Plan {
     pub confidence: Confidence,
     /// One or two sentences.
     pub reasoning: String,
+    /// What the latest request is about: up to 3 short lower-case phrases. Conversation memory
+    /// links turns that share one.
+    #[serde(default)]
+    pub topics: Vec<String>,
     #[serde(default)]
     pub discovered_tools: Vec<DiscoveredTool>,
     /// Must equal the length of `agents`.
@@ -126,9 +132,26 @@ pub fn extract_json(text: &str) -> Option<Value> {
     }
 }
 
+/// Topics are matched by equality, so spelling noise is removed here. Never a validation error:
+/// a plan is not worth repairing over its tags.
+pub fn normalize_topics(topics: &[String]) -> Vec<String> {
+    let mut clean: Vec<String> = Vec::new();
+    for topic in topics {
+        let topic = topic.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let topic: String = topic.trim_matches(|c: char| !c.is_alphanumeric()).chars().take(MAX_TOPIC_CHARS).collect();
+        if !topic.is_empty() && !clean.contains(&topic) && clean.len() < MAX_TOPICS {
+            clean.push(topic);
+        }
+    }
+    clean
+}
+
 pub fn parse(text: &str) -> Result<Plan, Vec<String>> {
     let value = extract_json(text).ok_or_else(|| vec!["the answer contains no JSON object".to_string()])?;
-    serde_json::from_value(value).map_err(|e| vec![format!("the JSON does not match the plan schema: {e}")])
+    let mut plan: Plan =
+        serde_json::from_value(value).map_err(|e| vec![format!("the JSON does not match the plan schema: {e}")])?;
+    plan.topics = normalize_topics(&plan.topics);
+    Ok(plan)
 }
 
 /// What is known about a discovered tool.

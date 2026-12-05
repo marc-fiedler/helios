@@ -94,6 +94,21 @@ pub fn control(agent: &Agent, snapshot: &serde_json::Value, instructions: Option
     with_client_instructions(system, instructions)
 }
 
+/// Appended to every planning prompt, whichever protocol is in use.
+pub fn topics(known: &[String]) -> String {
+    let mut text = String::from(
+        "## Topics\nSet `topics` to what the latest request is about: up to 3 short lower-case phrases naming the \
+         subject, not the kind of task. Leave it empty for small talk.",
+    );
+    if !known.is_empty() {
+        text.push_str(&format!(
+            " Earlier topics of this user are listed below; reuse one exactly when it is the same subject.\n- {}",
+            known.join("\n- ")
+        ));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

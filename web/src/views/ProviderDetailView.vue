@@ -18,7 +18,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { api } from '@/lib/api';
-import { clock, compact, duration, statusVariant } from '@/lib/format';
+import { clock, compact, duration, rate, statusVariant } from '@/lib/format';
 import { navigate, setCrumb } from '@/lib/router';
 import { NAV } from '@/nav';
 
@@ -192,7 +192,7 @@ async function remove() {
         <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatTile label="Calls 24 h" :value="compact(stats.usage.calls_24h)" :hint="`${stats.usage.errors_24h} errors`" />
           <StatTile label="Tokens 24 h" :value="compact(stats.usage.tokens_24h)" :hint="`${compact(stats.usage.tokens_7d)} in 7 days`" />
-          <StatTile label="Tokens/s (7 d)" :value="stats.usage.avg_tokens_per_sec?.toFixed(1) ?? '–'" :hint="`p95 ${stats.usage.p95_tokens_per_sec?.toFixed(1) ?? '–'}`" />
+          <StatTile label="Tokens/s (7 d)" :value="rate(stats.usage.avg_tokens_per_sec)" :hint="`p95 ${rate(stats.usage.p95_tokens_per_sec)}`" />
           <StatTile label="Time to first token" :value="duration(stats.usage.avg_ttft_ms)" :hint="stats.usage.last_used ? `last used ${clock(stats.usage.last_used)}` : 'never used'" />
         </div>
         <Card v-if="stats.quota_kind !== 'none'">

@@ -44,6 +44,10 @@ enum LinkKind {
   LINK_KIND_DEEPLINK = 6;
   LINK_KIND_REPLY = 7;
   LINK_KIND_SENDER = 8;
+  // A dialog continuing another one (previous_dialog_id).
+  LINK_KIND_PREVIOUS = 9;
+  // Dialogs about the same topic.
+  LINK_KIND_TOPIC = 10;
 }
 
 enum Direction {
@@ -243,6 +247,35 @@ message IngestDialogRequest {
   optional string external_id = 6;
   // Re-embed even when nothing changed.
   bool force = 7;
+  // dialog_id of the dialog this one continues, e.g. the previous turn of the same conversation
+  // when every request/response loop is stored as its own dialog. Becomes a PREVIOUS link.
+  string previous_dialog_id = 8;
+  // What the dialog is about: at most 8 short phrases. Dialogs sharing a topic are connected by
+  // TOPIC links, however far apart in time, and carry a "topic:<name>" label.
+  repeated string topics = 9;
+  // TOPIC links only connect dialogs with the same scope, e.g. one user of a shared project.
+  string topic_scope = 10;
+  // Pictures given to or returned by a model. Each is captioned and embedded like an uploaded
+  // picture and linked to this dialog.
+  repeated DialogPicture pictures = 11;
+}
+
+message DialogPicture {
+  // Index into turns of the turn the picture belongs to.
+  uint32 turn = 1;
+  // PNG, JPEG, … bytes.
+  bytes data = 2;
+  string content_type = 3;
+  // File name or short description; default: derived from the picture's path.
+  string name = 4;
+}
+
+message DialogPictureResult {
+  // Empty when the picture failed.
+  string document_id = 1;
+  string source_key = 2;
+  bool failed = 3;
+  string error = 4;
 }
 
 message DialogTurn {
@@ -270,4 +303,7 @@ message IngestDialogResponse {
   uint32 chunks = 7;
   uint32 links = 8;
   uint64 elapsed_ms = 9;
+  // One entry per picture of the request (identical pictures of one request count once). A failed
+  // picture does not fail the dialog.
+  repeated DialogPictureResult pictures = 10;
 }

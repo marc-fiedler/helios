@@ -126,6 +126,7 @@ The brief's shape, with names made consistent (see the decision log in `CLAUDE.m
 | `complexity` | `"SIMPLE"` \| `"COMPLEX"` | SIMPLE ⇒ exactly one agent |
 | `confidence` | `"high"` \| `"medium"` \| `"low"` | traced; `low` is highlighted on the Traces page |
 | `reasoning` | string | 1–2 sentences, ≤ 600 chars |
+| `topics` | string[] | optional; what the request is about, ≤ 3, lower-cased by Helios, never a validation error. Memory links turns sharing one (INTEGRATIONS §3.2) |
 | `discovered_tools[]` | `{name, purpose}` | `name` = exact Gravity MCP Tool name |
 | `agent_count` | integer | = `agents.length`, 1 ≤ n ≤ `HELIOS_MAX_AGENTS` |
 | `agents[].step` | integer | unique, 1..n |

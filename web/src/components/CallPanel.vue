@@ -2,7 +2,7 @@
 <script setup>
 import { computed } from 'vue';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { compact, duration } from '@/lib/format';
+import { compact, duration, rate } from '@/lib/format';
 
 const props = defineProps({
   call: { type: Object, default: null },
@@ -29,7 +29,7 @@ const show = (v) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
         <div><dt class="text-xs text-muted-foreground">Tokens in / out</dt><dd>{{ compact(call.prompt_tokens) }} / {{ compact(call.completion_tokens) }}</dd></div>
         <div><dt class="text-xs text-muted-foreground">Time to first token</dt><dd>{{ duration(call.ttft_ms) }}</dd></div>
         <div><dt class="text-xs text-muted-foreground">Duration</dt><dd>{{ duration(call.latency_ms) }}</dd></div>
-        <div><dt class="text-xs text-muted-foreground">Tokens/s</dt><dd>{{ call.tokens_per_sec?.toFixed(1) ?? '–' }}</dd></div>
+        <div><dt class="text-xs text-muted-foreground">Tokens/s</dt><dd>{{ rate(call.tokens_per_sec) }}</dd></div>
       </dl>
       <p v-if="call.error" class="text-sm text-destructive-text">{{ call.error }}</p>
       <div v-if="request">

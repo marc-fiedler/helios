@@ -1,5 +1,7 @@
 //! Projects, chats and the visible transcript.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::FromRow;
@@ -195,6 +197,52 @@ impl Store {
             seq += 1;
         }
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// Topics of this user's earlier turns in the project, most recently used first.
+    pub async fn known_topics(&self, project_id: Uuid, user_fp: &str) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT t.topic FROM runs r, jsonb_array_elements_text(r.plan -> 'topics') AS t(topic) \
+             WHERE r.project_id = $1 AND r.user_fp = $2 AND jsonb_typeof(r.plan -> 'topics') = 'array' \
+             GROUP BY t.topic ORDER BY max(r.started_at) DESC, t.topic LIMIT 40",
+        )
+        .bind(project_id)
+        .bind(user_fp)
+        .fetch_all(self.pool())
+        .await?)
+    }
+
+    /// The topics each planned run of the chat was about.
+    pub async fn run_topics(&self, chat_id: Uuid) -> Result<HashMap<Uuid, Vec<String>>> {
+        let rows: Vec<(Uuid, Json<Vec<String>>)> = sqlx::query_as(
+            "SELECT id, plan -> 'topics' FROM runs WHERE chat_id = $1 AND jsonb_typeof(plan -> 'topics') = 'array'",
+        )
+        .bind(chat_id)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.into_iter().map(|(id, topics)| (id, topics.0)).collect())
+    }
+
+    /// Hash of every turn Singularity already has, by the turn's position.
+    pub async fn memory_turns(&self, chat_id: Uuid) -> Result<HashMap<i32, String>> {
+        let rows: Vec<(i32, String)> = sqlx::query_as("SELECT seq, hash FROM memory_turns WHERE chat_id = $1")
+            .bind(chat_id)
+            .fetch_all(self.pool())
+            .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    pub async fn set_memory_turn(&self, chat_id: Uuid, seq: i32, hash: &str) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO memory_turns (chat_id, seq, hash) VALUES ($1, $2, $3) \
+             ON CONFLICT (chat_id, seq) DO UPDATE SET hash = excluded.hash",
+        )
+        .bind(chat_id)
+        .bind(seq)
+        .bind(hash)
+        .execute(self.pool())
+        .await?;
         Ok(())
     }
 }

@@ -270,6 +270,11 @@ erDiagram
         text[] allowed_tools
         text output
     }
+    MEMORY_TURNS {
+        uuid chat_id PK
+        int seq PK "turn loop uploaded to Singularity"
+        text hash
+    }
     LLM_CALLS {
         uuid id PK
         uuid run_id FK
@@ -280,7 +285,7 @@ erDiagram
         int completion_tokens
         int ttft_ms
         int latency_ms
-        real tokens_per_sec
+        real tokens_per_sec "null below a 250 ms generation window"
         text status
     }
     TOOL_CALLS {

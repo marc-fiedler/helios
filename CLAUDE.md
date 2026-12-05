@@ -18,7 +18,7 @@ Neighbours (all snakeNet.org services, all local in development):
 | Service | What Helios uses | How |
 |---|---|---|
 | **Gravity** (`~/Documents/workspace/apps/gravity`, Python) | Agents (system prompt, name), Skills, MCP Tool definitions; verifies the caller's `x-access-key` | gRPC `snakenet.gravity.v1` on `:50051`, metadata `x-snakenet-token` + `x-access-key` |
-| **Singularity** (`~/Documents/workspace/apps/singularity`, Rust) | Chat history per project (one Qdrant collection `helios-project-<project>`), retrieval of earlier context | gRPC `singularity.v1.SingularityService` on `:8421` (`IngestDialog`, `Search`) |
+| **Singularity** (`~/Documents/workspace/apps/singularity`, Rust) | Chat history per project (one Qdrant collection `helios-project-<project>`), retrieval of earlier context | gRPC `singularity.v1.SingularityService` on `:8421` (`IngestDialog` per turn loop, `Search`) |
 | LLM providers | Hugging Face endpoints, OpenAI Codex CLI, Claude Code CLI, Google AI Studio | HTTP (OpenAI-compatible) or CLI subprocess |
 
 ## Commands
@@ -154,6 +154,9 @@ surface `/v1`, admin surface `/api/v1`) ← `crates/helios-server` (the `helios`
 | 2026-12-05 | Hugging Face credits come from the Hub billing API; only a prepaid balance of 0 counts as used up | postpaid accounts are billed beyond their balance |
 | 2026-12-05 | CLI authentication `none` (default) replaces `login`: Helios passes no credentials | the two would have behaved the same |
 | 2026-12-05 | CLI providers list their real models (Codex `model/list` on `app-server`, Claude Code the SDK `initialize` request; no model call); "Add model" offers them as a dropdown. Replaces the hardcoded `suggested_models` | typed ids were error-prone and the suggestions went stale |
+| 2026-12-05 | Memory is one Singularity dialog per answered turn loop (`<chat>/<seq>`), chained with `previous`, grouped by the plan's new `topics` (per user), with request and answer pictures sent as bytes; `memory_turns` records what was uploaded. Replaces re-sending the whole transcript | the user wants only full request/response loops, linked by order and topic, with pictures through Singularity's image pipeline; topics come from the planning call, so no extra model call |
+| 2026-12-05 | Web picture addresses in messages are not downloaded for memory | a model or client chooses the URL; fetching it from the server would be SSRF |
+| 2026-12-05 | No tokens/s below a 250 ms generation window (and a migration clears old ones) | answers delivered in one burst measured 143 000 tok/s and dominated the averages |
 
 ## Open items
 
@@ -164,5 +167,5 @@ surface `/v1`, admin surface `/api/v1`) ← `crates/helios-server` (the `helios`
 - Verify against a real Gravity, Singularity, Hugging Face and Google AI Studio account, and the CLI
   auth modes other than `login` (`docs/HOW_TO_TEST.md`).
 - `docs/HELOIS_MASTERPROMPT.md` (the original brief) is referenced but not in the repository.
-- Memory re-embeds the whole transcript on every turn (INTEGRATIONS §3.2).
+- Memory keeps turns that an edit removed, and old whole-chat documents (INTEGRATIONS §3.2): Singularity has no gRPC delete.
 - Gravity's gRPC catalog has no "who am I" call; `user_fp` is a key fingerprint, not a person.

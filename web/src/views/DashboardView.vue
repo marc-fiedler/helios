@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { api } from '@/lib/api';
-import { compact, duration, statusLabel, statusVariant } from '@/lib/format';
+import { compact, duration, rate, statusLabel, statusVariant } from '@/lib/format';
 import { NAV } from '@/nav';
 
 const range = ref('7d');
@@ -80,7 +80,7 @@ const tops = computed(() => [
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatTile label="Requests" :value="compact(stats.requests)" :hint="`${compact(stats.runs)} runs`" />
         <StatTile label="Tokens" :value="compact(stats.tokens)" />
-        <StatTile label="Avg. tokens/s" :value="stats.avg_tokens_per_sec?.toFixed(1) ?? '–'" :hint="`p95 ${stats.p95_tokens_per_sec?.toFixed(1) ?? '–'}`" />
+        <StatTile label="Avg. tokens/s" :value="rate(stats.avg_tokens_per_sec)" :hint="`p95 ${rate(stats.p95_tokens_per_sec)}`" />
         <StatTile label="Active runs" :value="stats.active_runs" />
       </div>
 

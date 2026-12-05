@@ -6,6 +6,7 @@
 -->
 <script setup>
 import { computed } from 'vue';
+import { compact } from '@/lib/format';
 
 const props = defineProps({
   points: { type: Array, required: true },
@@ -32,7 +33,7 @@ const bars = computed(() =>
       h,
       y2: props.height - h2,
       h2,
-      title: `${props.formatLabel(p.label)}: ${p.value}${props.unit ? ` ${props.unit}` : ''}${p.secondary ? ` (${p.secondary} failed)` : ''}`,
+      title: `${props.formatLabel(p.label)}: ${compact(p.value)}${props.unit ? ` ${props.unit}` : ''}${p.secondary ? ` (${compact(p.secondary)} failed)` : ''}`,
     };
   }),
 );

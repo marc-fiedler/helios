@@ -90,36 +90,50 @@ first `IngestDialog`.
 
 ### 3.2 Writing chat history — `IngestDialog`
 
+The unit of memory is a **turn loop**: one user request and everything that answered it. Each loop
+is its own Singularity dialog.
+
 ```mermaid
 sequenceDiagram
-    participant R as Run (completed turn)
+    participant R as Run (finished)
     participant M as Memory writer
     participant S as Singularity
     R->>M: chat_id changed
     M->>M: debounce 2 s per chat
-    M->>S: IngestDialog{project_id: helios-project-acme,<br/>dialog_id: chat_id, turns: ALL visible turns,<br/>title, labels}
-    alt ok
-        S-->>M: status CREATED / UPDATED / UNCHANGED
-    else UNAVAILABLE
-        M->>M: retry 1 s, 5 s, 30 s, 2 min → give up, trace memory.failed
+    M->>M: group messages into loops, keep answered ones,<br/>skip those already uploaded (memory_turns)
+    loop each new or changed turn loop, oldest first
+        M->>S: IngestDialog{dialog_id: chat_id/seq, turns,<br/>previous_dialog_id, topics, topic_scope, pictures}
+        S-->>M: status, picture results
     end
+    Note over M,S: UNAVAILABLE → retry 1 s, 5 s, 30 s, 2 min → give up, trace memory.failed
 ```
 
-- `IngestDialog` **replaces** the transcript for a `dialog_id`, so Helios always sends all turns.
-  Long chats therefore re-embed fully on each turn; acceptable for iteration 1, the debounce
-  coalesces bursts.
-- Turns: `speaker = "user"` or the Agent's name; `content` = text (tool calls rendered as short
-  Markdown notes); `timestamp` = message time.
-- `title` = chat title (first user message, trimmed to 80 chars).
-- `labels`: `helios`, `agent:<agent name slug>`, `user:<user_fp>`.
-- `external_id` = `helios:chat:<chat_id>`.
-- Internal worker traffic is **not** ingested (it lives in traces); only what the user saw.
+- **Complete loops only.** A loop counts when it ends in an agent message without pending tool
+  calls. A request still being worked on, failed or waiting for client tools is not uploaded. A late
+  answer belongs to the request of its own run.
+- `dialog_id` = `<chat_id>/<seq of the user message>`; a regenerated or edited turn overwrites it.
+- **Sequence:** `previous_dialog_id` = the loop before it in the chat (Singularity `previous` link).
+- **Topics:** the planner returns `topics` (≤ 3) in the plan and is told the user's earlier ones so it
+  reuses them. Singularity connects turns sharing a topic (`topic` link), across chats of the project;
+  `topic_scope` = `user_fp`, so users are never connected. Control turns have no plan, so no topics.
+- **Pictures:** `data:image/…;base64` pictures — content parts of the request, or embedded in an
+  answer (`![alt](data:…)`) — are sent as bytes, captioned and embedded by Singularity's picture
+  pipeline and linked to the turn. The text keeps `[picture: alt]`. Web addresses are **not**
+  downloaded (a model chooses them; fetching would be server-side request forgery).
+- Turns: `speaker` = `user`, the Agent's name or `tool`; tool calls are short Markdown notes.
+- `title` = first line of the request (80 chars). `labels`: `helios`, `agent:<slug>`,
+  `user:<user_fp>`, `chat:<chat_id>`; Singularity adds `topic:<name>`.
+- `external_id` = `helios:chat:<chat_id>:turn:<seq>`.
+- Internal worker traffic is **not** ingested (it lives in traces).
+- Limits: turns removed by an edit that are not overwritten later stay in Singularity (the gRPC API
+  has no delete). Chats stored before 2026-12-05 keep their old whole-transcript document
+  (`dialog:<chat_id>`) next to the new per-turn ones.
 
 ### 3.3 Reading context — `Search`
 
 Before planning: `Search{query: last user message, projects: [collection], kinds: [DIALOG],
-labels: ["user:<user_fp>"], limit: HELIOS_MEMORY_HITS + 2}`; hits from the current chat
-(`source_key = dialog:<chat_id>`) are dropped, the rest (≤ `HELIOS_MEMORY_HITS`) become "Earlier in
+labels: ["user:<user_fp>"], limit: 4 × HELIOS_MEMORY_HITS, max 50}`; hits from the current chat
+(`source_key = dialog:<chat_id>/…`) are dropped, the rest (≤ `HELIOS_MEMORY_HITS`) become "Earlier in
 this project" snippets with title and date. The `user:` label keeps one user's chats out of another
 user's context inside a shared project.
 

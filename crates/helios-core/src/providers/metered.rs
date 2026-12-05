@@ -131,10 +131,14 @@ fn clamp(n: u64) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
 }
 
-/// `completion_tokens / (latency − ttft)`.
+/// Shorter generation windows measure how the answer was delivered (one burst, a CLI printing its
+/// finished message), not how fast it was generated, and yield rates in the thousands.
+const MIN_GENERATING_MS: u64 = 250;
+
+/// `completion_tokens / (latency − ttft)`; `None` when that cannot be measured.
 fn tokens_per_sec(completion: u64, latency_ms: u64, ttft_ms: Option<u64>) -> Option<f32> {
     let generating = latency_ms.checked_sub(ttft_ms.unwrap_or(0))?;
-    (completion > 0 && generating > 0).then(|| completion as f32 * 1000.0 / generating as f32)
+    (completion > 0 && generating >= MIN_GENERATING_MS).then(|| completion as f32 * 1000.0 / generating as f32)
 }
 
 fn failure(error: &ProviderError) -> (&'static str, String) {
@@ -270,5 +274,7 @@ mod tests {
         assert_eq!(tokens_per_sec(100, 3000, Some(1000)), Some(50.0));
         assert_eq!(tokens_per_sec(0, 3000, Some(1000)), None);
         assert_eq!(tokens_per_sec(10, 500, Some(500)), None);
+        // Delivered in one burst: not a generation rate.
+        assert_eq!(tokens_per_sec(143, 1, Some(0)), None);
     }
 }

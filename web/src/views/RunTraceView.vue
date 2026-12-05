@@ -16,7 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { api } from '@/lib/api';
-import { clock, compact, duration, shortId, statusLabel, statusVariant } from '@/lib/format';
+import { clock, compact, duration, rate, shortId, statusLabel, statusVariant } from '@/lib/format';
 import { navigate, setCrumb } from '@/lib/router';
 import { NAV } from '@/nav';
 
@@ -77,7 +77,7 @@ const run = computed(() => detail.value?.run);
 const elapsed = computed(() => (run.value ? new Date(run.value.finished_at ?? Date.now()) - new Date(run.value.started_at) : null));
 const throughput = computed(() => {
   const rates = (detail.value?.llm_calls ?? []).map((c) => c.tokens_per_sec).filter(Boolean);
-  return rates.length ? (rates.reduce((a, b) => a + b, 0) / rates.length).toFixed(1) : '–';
+  return rate(rates.length ? rates.reduce((a, b) => a + b, 0) / rates.length : null);
 });
 const byPurpose = computed(() => {
   const sums = {};

@@ -1,7 +1,9 @@
 //! Chat memory in Singularity (docs/INTEGRATIONS.md §3).
 //!
-//! Writing: [`MemoryWriter`] pushes the full visible transcript of a chat after a turn, debounced
-//! per chat and retried while Singularity is unavailable. Reading: earlier conversations of the same
+//! Writing: [`MemoryWriter`] uploads the chat's finished turn loops (a user request and the agent's
+//! answer to it) after a turn, debounced per chat and retried while Singularity is unavailable. Each
+//! loop is one dialog, linked to the one before it and to earlier ones about the same topic; its
+//! pictures are ingested through Singularity's picture pipeline. Reading: earlier turns of the same
 //! user in the project become context snippets. Neither ever fails a chat.
 
 use std::collections::HashMap;
@@ -9,11 +11,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use helios_proto::singularity::v1 as pb;
 use pb::singularity_service_client::SingularityServiceClient;
-use serde_json::json;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tonic::Code;
 use tonic::transport::{Channel, Endpoint};
 use uuid::Uuid;
@@ -22,7 +26,7 @@ use crate::Helios;
 use crate::error::{Error, Result};
 use crate::providers::content_text;
 use crate::runs::context::RunContext;
-use crate::store::chats::MessageRow;
+use crate::store::chats::{ChatRow, MessageRow};
 use crate::trace::RunTrace;
 
 const MAX_MESSAGE: usize = 32 * 1024 * 1024;
@@ -30,6 +34,7 @@ const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 const INGEST_TIMEOUT: Duration = Duration::from_secs(120);
 const SNIPPET_CHARS: usize = 1_500;
 const TOOL_NOTE_CHARS: usize = 2_000;
+const TITLE_CHARS: usize = 80;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Turn {
@@ -46,6 +51,47 @@ pub struct Dialog {
     pub turns: Vec<Turn>,
     pub labels: Vec<String>,
     pub external_id: String,
+    /// `dialog_id` of the turn loop before this one.
+    pub previous: Option<String>,
+    pub topics: Vec<String>,
+    /// Topics only connect turns of the same scope (the user).
+    pub topic_scope: String,
+    pub pictures: Vec<Picture>,
+}
+
+/// A picture of a turn loop, given to the model or returned by it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    /// Index into the dialog's turns.
+    pub turn: u32,
+    pub name: String,
+    pub content_type: String,
+    pub data: Vec<u8>,
+}
+
+impl Dialog {
+    /// Changes exactly when an upload would change something.
+    fn fingerprint(&self) -> String {
+        let mut hash = Sha256::new();
+        let mut add = |part: &str| {
+            hash.update(part.as_bytes());
+            hash.update([0u8]);
+        };
+        for part in [&self.collection, &self.dialog_id, &self.title, &self.topic_scope] {
+            add(part);
+        }
+        add(self.previous.as_deref().unwrap_or(""));
+        add(&self.labels.join("\n"));
+        add(&self.topics.join("\n"));
+        for turn in &self.turns {
+            add(&turn.speaker);
+            add(&turn.content);
+        }
+        for picture in &self.pictures {
+            add(&hex::encode(Sha256::digest(&picture.data)));
+        }
+        hex::encode(hash.finalize())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +99,8 @@ pub struct IngestReport {
     /// `created`, `updated` or `unchanged`.
     pub status: &'static str,
     pub chunks: u32,
+    /// Why pictures could not be ingested; the dialog itself was.
+    pub picture_errors: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,7 +115,7 @@ pub struct MemoryQuery {
 pub struct MemoryHit {
     pub title: String,
     pub text: String,
-    /// `dialog:<chat id>`.
+    /// `dialog:<chat id>/<turn>`.
     pub source_key: String,
     pub score: f32,
 }
@@ -129,6 +177,16 @@ impl Memory for GrpcMemory {
                 timestamp: Some(prost_types::Timestamp { seconds: t.timestamp.timestamp(), nanos: 0 }),
             })
             .collect();
+        let pictures = dialog
+            .pictures
+            .iter()
+            .map(|p| pb::DialogPicture {
+                turn: p.turn,
+                data: p.data.clone(),
+                content_type: p.content_type.clone(),
+                name: p.name.clone(),
+            })
+            .collect();
         let mut request = tonic::Request::new(pb::IngestDialogRequest {
             project_id: dialog.collection.clone(),
             dialog_id: dialog.dialog_id.clone(),
@@ -137,6 +195,10 @@ impl Memory for GrpcMemory {
             labels: dialog.labels.clone(),
             external_id: Some(dialog.external_id.clone()),
             force: false,
+            previous_dialog_id: dialog.previous.clone().unwrap_or_default(),
+            topics: dialog.topics.clone(),
+            topic_scope: dialog.topic_scope.clone(),
+            pictures,
         });
         request.set_timeout(INGEST_TIMEOUT);
         let response = self.client().ingest_dialog(request).await.map_err(memory_error)?.into_inner();
@@ -145,7 +207,8 @@ impl Memory for GrpcMemory {
             pb::IngestStatus::Updated => "updated",
             _ => "unchanged",
         };
-        Ok(IngestReport { status, chunks: response.chunks })
+        let picture_errors = response.pictures.into_iter().filter(|p| p.failed).map(|p| p.error).collect();
+        Ok(IngestReport { status, chunks: response.chunks, picture_errors })
     }
 
     async fn search(&self, query: &MemoryQuery) -> Result<Vec<MemoryHit>, MemoryError> {
@@ -196,33 +259,184 @@ fn short(text: &str, max: usize) -> String {
     }
 }
 
-/// The visible transcript: what the user saw, tool traffic as short notes.
-pub fn transcript(messages: &[MessageRow], agent_name: &str) -> Vec<Turn> {
-    messages
-        .iter()
-        .filter_map(|m| {
-            let mut content = content_text(&m.content.0).trim().to_string();
-            let speaker = match m.role.as_str() {
-                "user" => "user".to_string(),
-                "assistant" => agent_name.to_string(),
-                "tool" => {
-                    content = format!("_Tool result:_ {}", short(&content, TOOL_NOTE_CHARS));
-                    "tool".to_string()
-                }
-                _ => return None,
-            };
-            let calls = m.tool_calls.as_ref().and_then(|c| c.0.as_array().cloned()).unwrap_or_default();
-            for call in calls {
-                let name = call.pointer("/function/name").and_then(|v| v.as_str()).unwrap_or("tool");
-                let arguments = call.pointer("/function/arguments").and_then(|v| v.as_str()).unwrap_or("");
-                if !content.is_empty() {
-                    content.push('\n');
-                }
-                content.push_str(&format!("_Called tool `{name}`: {}_", short(arguments, 300)));
+/// `data:image/…;base64,…` → content type and bytes. Anything else (web addresses above all) is
+/// left alone: Helios never downloads what a message points at.
+fn decode_picture(url: &str) -> Option<(String, Vec<u8>)> {
+    let (content_type, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
+    if !content_type.starts_with("image/") {
+        return None;
+    }
+    let data: String = data.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+    (!bytes.is_empty()).then(|| (content_type.to_string(), bytes))
+}
+
+/// Cut embedded pictures out of `text`, which would otherwise be embedded as base64 noise.
+/// `![alt](data:…)` and bare data URLs become `[picture: alt]`.
+fn take_pictures(text: &str) -> (String, Vec<(String, String, Vec<u8>)>) {
+    let mut out = String::new();
+    let mut pictures = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("data:image/") {
+        let candidate = &rest[start..];
+        let Some(marker) = candidate.find(";base64,").filter(|m| *m < 64) else {
+            out.push_str(&rest[..start + 5]);
+            rest = &rest[start + 5..];
+            continue;
+        };
+        let payload = marker + ";base64,".len();
+        let end = candidate[payload..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || "+/=".contains(c)))
+            .map_or(candidate.len(), |i| payload + i);
+        let Some((content_type, bytes)) = decode_picture(&candidate[..end]) else {
+            out.push_str(&rest[..start + end]);
+            rest = &rest[start + end..];
+            continue;
+        };
+        let (mut before, mut after, mut alt) = (&rest[..start], &candidate[end..], "");
+        // A Markdown image goes as a whole, keeping its description.
+        if let Some(open) = before.strip_suffix("](").and_then(|b| b.rfind("![").map(|i| (b, i)))
+            && let Some(close) = after.find(')')
+        {
+            alt = &open.0[open.1 + 2..];
+            before = &before[..open.1];
+            after = &after[close + 1..];
+        }
+        out.push_str(before);
+        out.push_str(&if alt.is_empty() { "[picture]".to_string() } else { format!("[picture: {alt}]") });
+        pictures.push((alt.to_string(), content_type, bytes));
+        rest = after;
+    }
+    out.push_str(rest);
+    (out, pictures)
+}
+
+/// The visible transcript: what the user saw, tool traffic as short notes, pictures apart.
+pub fn transcript<'a>(
+    messages: impl IntoIterator<Item = &'a MessageRow>,
+    agent_name: &str,
+) -> (Vec<Turn>, Vec<Picture>) {
+    let mut turns = Vec::new();
+    let mut pictures: Vec<Picture> = Vec::new();
+    for m in messages {
+        let speaker = match m.role.as_str() {
+            "user" => "user",
+            "assistant" => agent_name,
+            "tool" => "tool",
+            _ => continue,
+        };
+        // Pictures sent as content parts, then those embedded in the text.
+        let attached = m
+            .content
+            .0
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| part.pointer("/image_url/url").and_then(Value::as_str))
+            .filter_map(decode_picture)
+            .map(|(content_type, data)| (String::new(), content_type, data));
+        let attached: Vec<_> = attached.collect();
+        let (text, embedded) = take_pictures(content_text(&m.content.0).trim());
+        let mut content = text;
+        if m.role == "tool" {
+            content = format!("_Tool result:_ {}", short(&content, TOOL_NOTE_CHARS));
+        }
+        let calls = m.tool_calls.as_ref().and_then(|c| c.0.as_array().cloned()).unwrap_or_default();
+        for call in calls {
+            let name = call.pointer("/function/name").and_then(|v| v.as_str()).unwrap_or("tool");
+            let arguments = call.pointer("/function/arguments").and_then(|v| v.as_str()).unwrap_or("");
+            if !content.is_empty() {
+                content.push('\n');
             }
-            (!content.is_empty()).then_some(Turn { speaker, content, timestamp: m.created_at })
+            content.push_str(&format!("_Called tool `{name}`: {}_", short(arguments, 300)));
+        }
+        if content.is_empty() {
+            continue;
+        }
+        let turn = turns.len() as u32;
+        for (alt, content_type, data) in attached.into_iter().chain(embedded) {
+            let name = if alt.is_empty() { format!("Picture from {speaker}") } else { alt };
+            pictures.push(Picture { turn, name, content_type, data });
+        }
+        turns.push(Turn { speaker: speaker.to_string(), content, timestamp: m.created_at });
+    }
+    (turns, pictures)
+}
+
+/// One request and everything that answered it.
+pub struct TurnLoop<'a> {
+    /// Position of the user message: the loop's identity within the chat.
+    pub seq: i32,
+    pub messages: Vec<&'a MessageRow>,
+}
+
+impl TurnLoop<'_> {
+    /// Answered: it ends with something the agent said, not with a pending tool call.
+    pub fn complete(&self) -> bool {
+        self.messages.last().is_some_and(|m| {
+            m.role == "assistant"
+                && m.tool_calls.as_ref().and_then(|c| c.0.as_array()).is_none_or(Vec::is_empty)
+                && !content_text(&m.content.0).trim().is_empty()
         })
-        .collect()
+    }
+}
+
+/// Group a chat into loops. An answer belongs to the request of its own run — a long run's answer
+/// can land after later questions — and otherwise (a regenerated answer) to the latest request.
+pub fn turn_loops(messages: &[MessageRow]) -> Vec<TurnLoop<'_>> {
+    let mut loops: Vec<TurnLoop> = Vec::new();
+    for m in messages {
+        if m.role == "user" {
+            loops.push(TurnLoop { seq: m.seq, messages: vec![m] });
+            continue;
+        }
+        let own = loops.iter().rposition(|l| m.run_id.is_some() && l.messages[0].run_id == m.run_id);
+        if let Some(index) = own.or_else(|| loops.len().checked_sub(1)) {
+            loops[index].messages.push(m);
+        }
+    }
+    loops
+}
+
+/// The finished loops of a chat as dialogs, oldest first, each pointing at the one before it.
+pub fn loop_dialogs(
+    chat: &ChatRow,
+    collection: &str,
+    messages: &[MessageRow],
+    topics: &HashMap<Uuid, Vec<String>>,
+) -> Vec<(i32, Dialog)> {
+    let mut dialogs: Vec<(i32, Dialog)> = Vec::new();
+    for turn_loop in turn_loops(messages).iter().filter(|l| l.complete()) {
+        let (turns, pictures) = transcript(turn_loop.messages.iter().copied(), &chat.agent_name);
+        let Some(request) = turns.first() else { continue };
+        let first_line = request.content.lines().next().unwrap_or_default();
+        let dialog_id = format!("{}/{}", chat.id, turn_loop.seq);
+        let mut labels = dialog_labels(&chat.agent_name, &chat.user_fp);
+        labels.push(format!("chat:{}", chat.id));
+        let run = turn_loop.messages.last().and_then(|m| m.run_id);
+        dialogs.push((
+            turn_loop.seq,
+            Dialog {
+                collection: collection.to_string(),
+                title: short(first_line, TITLE_CHARS),
+                labels,
+                external_id: format!("helios:chat:{}:turn:{}", chat.id, turn_loop.seq),
+                previous: dialogs.last().map(|(_, d)| d.dialog_id.clone()),
+                topics: run.and_then(|id| topics.get(&id)).cloned().unwrap_or_default(),
+                topic_scope: chat.user_fp.clone(),
+                dialog_id,
+                turns,
+                pictures,
+            },
+        ));
+    }
+    dialogs
+}
+
+/// The chat a dialog of Helios belongs to (`dialog:<chat id>/<turn>`).
+fn chat_of(source_key: &str) -> Option<Uuid> {
+    let id = source_key.strip_prefix("dialog:")?;
+    Uuid::parse_str(id.split('/').next()?).ok()
 }
 
 pub fn dialog_labels(agent_name: &str, user_fp: &str) -> Vec<String> {
@@ -343,7 +557,12 @@ impl MemoryWriter {
                     if let Some(trace) = &trace {
                         trace.event(
                             "memory.ingested",
-                            json!({ "status": report.status, "chunks": report.chunks, "ms": started.elapsed().as_millis() as u64 }),
+                            json!({
+                                "status": report.status,
+                                "chunks": report.chunks,
+                                "picture_errors": report.picture_errors,
+                                "ms": started.elapsed().as_millis() as u64,
+                            }),
                         );
                     }
                 }
@@ -382,25 +601,30 @@ impl Helios {
         self.memory_writer.changed(chat_id, Some(trace), job);
     }
 
+    /// Upload the finished turn loops Singularity does not have yet.
     async fn upload_transcript(&self, chat_id: Uuid) -> Result<IngestReport, MemoryError> {
         let local = |e: Error| MemoryError { transient: matches!(e, Error::Database(_)), message: e.to_string() };
         let gone = || MemoryError { transient: false, message: "the chat no longer exists".into() };
         let chat = self.store.chat(chat_id).await.map_err(local)?.ok_or_else(gone)?;
         let project = self.store.project(chat.project_id).await.map_err(local)?.ok_or_else(gone)?;
-        let turns = transcript(&self.store.messages(chat_id).await.map_err(local)?, &chat.agent_name);
-        if turns.is_empty() {
-            return Ok(IngestReport { status: "unchanged", chunks: 0 });
+        let messages = self.store.messages(chat_id).await.map_err(local)?;
+        let topics = self.store.run_topics(chat_id).await.map_err(local)?;
+        let uploaded = self.store.memory_turns(chat_id).await.map_err(local)?;
+        let mut report = IngestReport { status: "unchanged", chunks: 0, picture_errors: Vec::new() };
+        for (seq, dialog) in loop_dialogs(&chat, &project.collection, &messages, &topics) {
+            let fingerprint = dialog.fingerprint();
+            if uploaded.get(&seq) == Some(&fingerprint) {
+                continue;
+            }
+            let result = self.memory.ingest_dialog(&dialog).await?;
+            self.store.set_memory_turn(chat_id, seq, &fingerprint).await.map_err(local)?;
+            if report.status != "created" && result.status != "unchanged" {
+                report.status = result.status;
+            }
+            report.chunks += result.chunks;
+            report.picture_errors.extend(result.picture_errors);
         }
-        self.memory
-            .ingest_dialog(&Dialog {
-                collection: project.collection,
-                dialog_id: chat_id.to_string(),
-                title: chat.title,
-                turns,
-                labels: dialog_labels(&chat.agent_name, &chat.user_fp),
-                external_id: format!("helios:chat:{chat_id}"),
-            })
-            .await
+        Ok(report)
     }
 }
 
@@ -413,7 +637,6 @@ impl RunContext {
             return Vec::new();
         }
         let started = Instant::now();
-        let current = format!("dialog:{}", self.chat.id);
         let result = self
             .app
             .memory
@@ -421,8 +644,8 @@ impl RunContext {
                 collection: self.project.collection.clone(),
                 query: short(&query, 2_000),
                 labels: vec![format!("user:{}", self.caller.user_fp)],
-                // Two spare ones, because hits of this chat are dropped.
-                limit: config.memory_hits as u32 + 2,
+                // Spare ones, because hits of this chat are dropped.
+                limit: (config.memory_hits as u32 * 4).min(50),
             })
             .await;
         let hits = match result {
@@ -432,8 +655,11 @@ impl RunContext {
                 return Vec::new();
             }
         };
-        let hits: Vec<MemoryHit> =
-            hits.into_iter().filter(|h| h.source_key != current).take(config.memory_hits).collect();
+        let hits: Vec<MemoryHit> = hits
+            .into_iter()
+            .filter(|h| chat_of(&h.source_key) != Some(self.chat.id))
+            .take(config.memory_hits)
+            .collect();
         self.trace.event(
             "memory.searched",
             json!({
@@ -444,8 +670,7 @@ impl RunContext {
         );
         let mut snippets = Vec::with_capacity(hits.len());
         for hit in hits {
-            let chat = hit.source_key.strip_prefix("dialog:").and_then(|id| Uuid::parse_str(id).ok());
-            let date = match chat {
+            let date = match chat_of(&hit.source_key) {
                 Some(id) => self.app.store.chat(id).await.ok().flatten().map(|c| c.updated_at),
                 None => None,
             };
@@ -479,7 +704,7 @@ mod tests {
 
     #[test]
     fn transcript_names_speakers_and_notes_tool_calls() {
-        let turns = transcript(
+        let (turns, pictures) = transcript(
             &[
                 row("user", json!("weather?"), None),
                 row(
@@ -493,12 +718,54 @@ mod tests {
             ],
             "Ada",
         );
+        assert!(pictures.is_empty());
         let speakers: Vec<&str> = turns.iter().map(|t| t.speaker.as_str()).collect();
         assert_eq!(speakers, ["user", "Ada", "tool", "Ada"]);
         assert_eq!(turns[1].content, "_Called tool `get_weather`: {\"city\":\"Bern\"}_");
         assert_eq!(turns[2].content, "_Tool result:_ sunny");
         assert_eq!(turns[0].timestamp.timestamp(), 1_764_806_400);
         assert_eq!(dialog_labels("Research  Assistant!", "ab"), ["helios", "agent:research-assistant", "user:ab"]);
+    }
+
+    #[test]
+    fn pictures_are_cut_out_of_questions_and_answers() {
+        let png = "data:image/png;base64,iVBORw0KGgo=";
+        let (turns, pictures) = transcript(
+            &[
+                row(
+                    "user",
+                    json!([{"type":"text","text":"what is this?"},{"type":"image_url","image_url":{"url":png}},
+                           {"type":"image_url","image_url":{"url":"https://example.test/a.png"}}]),
+                    None,
+                ),
+                row("assistant", json!(format!("Here: ![a sketch]({png}) and {png} done.")), None),
+            ],
+            "Ada",
+        );
+        assert_eq!(turns[1].content, "Here: [picture: a sketch] and [picture] done.");
+        assert!(!turns[0].content.contains("base64"));
+        let seen: Vec<(u32, &str)> = pictures.iter().map(|p| (p.turn, p.name.as_str())).collect();
+        assert_eq!(seen, [(0, "Picture from user"), (1, "a sketch"), (1, "Picture from Ada")]);
+        assert!(pictures.iter().all(|p| p.content_type == "image/png" && p.data.len() == 8));
+        assert_eq!(take_pictures("data:image/ is a prefix").0, "data:image/ is a prefix");
+    }
+
+    #[test]
+    fn only_answered_loops_count_and_answers_find_their_own_request() {
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let at = |seq: i32, role: &str, run: Uuid| MessageRow { seq, run_id: Some(run), ..row(role, json!("x"), None) };
+        // A long run's answer lands after a status question and its answer.
+        let messages =
+            [at(0, "user", first), at(1, "user", second), at(2, "assistant", second), at(3, "assistant", first)];
+        let loops = turn_loops(&messages);
+        let seqs: Vec<Vec<i32>> = loops.iter().map(|l| l.messages.iter().map(|m| m.seq).collect()).collect();
+        assert_eq!(seqs, [vec![0, 3], vec![1, 2]]);
+        assert!(loops.iter().all(TurnLoop::complete));
+        // Still waiting for an answer; and a regenerated answer of another run.
+        assert!(!turn_loops(&messages[..1])[0].complete());
+        let regenerated = [at(0, "user", first), at(1, "assistant", second)];
+        assert!(turn_loops(&regenerated)[0].complete());
+        assert_eq!(chat_of(&format!("dialog:{first}/4")), Some(first));
     }
 
     fn writer_with(failures: usize, transient: bool) -> (MemoryWriter, IngestJob, Arc<AtomicUsize>) {
@@ -510,7 +777,7 @@ mod tests {
                 if n < failures {
                     Err(MemoryError { transient, message: "down".into() })
                 } else {
-                    Ok(IngestReport { status: "created", chunks: 1 })
+                    Ok(IngestReport { status: "created", chunks: 1, picture_errors: Vec::new() })
                 }
             })
         });
