@@ -12,7 +12,7 @@ use helios_core::testing::catalog::{FakeCatalog, GOOD_KEY, NO_ENTITLEMENT_KEY, a
 use helios_core::testing::gravity_server::{SNAKENET_TOKEN, spawn};
 
 fn caller(key: &str) -> Caller {
-    Caller { access_key: Secret::new(key), user_fp: format!("fp-{key}") }
+    Caller { access_key: Secret::new(key), user_fp: format!("fp-{key}"), snakenet_token: None }
 }
 
 async fn client(fake: Arc<FakeCatalog>) -> GrpcCatalog {
@@ -92,4 +92,26 @@ async fn live_gravity_lists_agents() {
     let client = GrpcCatalog::new(&url, Secret::new(token)).unwrap();
     let agents = client.list_agents(&caller(&key)).await.expect("listing agents");
     eprintln!("{} agents visible", agents.len());
+}
+
+#[tokio::test]
+async fn a_caller_token_replaces_the_configured_one_and_does_not_share_the_cache() {
+    let fake = Arc::new(FakeCatalog::with_agent());
+    let cache = CachedCatalog::new(Arc::new(client(fake).await), Duration::from_secs(60));
+    let name = ItemKey::parse("Research Assistant");
+    cache.get_agent(&caller(GOOD_KEY), &name).await.unwrap();
+
+    let wrong = caller(GOOD_KEY).with_snakenet_token(Some("wrong")).unwrap();
+    assert!(matches!(cache.get_agent(&wrong, &name).await, Err(Error::InvalidAccessKey(_))));
+    let right = caller(GOOD_KEY).with_snakenet_token(Some(SNAKENET_TOKEN)).unwrap();
+    assert!(!cache.get_agent(&right, &name).await.unwrap().cached);
+}
+
+#[tokio::test]
+async fn picture_paths_outside_media_are_refused() {
+    let client = GrpcCatalog::new("http://127.0.0.1:1", Secret::new(SNAKENET_TOKEN)).unwrap();
+    for path in ["http://evil.example/x", "//evil.example/x", "/admin", "/media/../admin", "/media/a?b"] {
+        let result = client.picture(path).await;
+        assert!(matches!(&result, Err(Error::Upstream(m)) if m.contains("unexpected")), "{path}: {result:?}");
+    }
 }

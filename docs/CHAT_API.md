@@ -15,6 +15,7 @@ Helios speaks the **OpenAI Chat Completions** protocol. Any client that works ag
 |---|---|---|
 | `GET` | `/v1/models` | Agents visible to the caller, as OpenAI model objects |
 | `GET` | `/v1/models/{model}` | One Agent |
+| `GET` | `/v1/models/{model}/picture` | The Agent's picture (PNG/JPEG bytes), proxied from Gravity; 404 when it has none |
 | `POST` | `/v1/chat/completions` | Chat; `stream: true` for Server-Sent Events |
 
 ## 2. Headers
@@ -23,6 +24,7 @@ Helios speaks the **OpenAI Chat Completions** protocol. Any client that works ag
 |---|---|---|
 | `x-access-key` | yes (or `Authorization`) | Gravity API Access Key with the **gRPC** purpose. Forwarded to Gravity, which verifies it. Never stored; Helios keeps only an HMAC fingerprint |
 | `Authorization: Bearer <key>` | alternative | Used when `x-access-key` is absent (most OpenAI SDKs only set this header) |
+| `x-snakenet-token` | no | The caller's Gravity shared token. When sent, it is used for Gravity instead of `HELIOS_SNAKENET_TOKEN`; Gravity decides whether it is valid (401 `invalid_access_key`). Never stored or logged |
 | `x-helios-project` | no | Project name (`A-Za-z0-9_-`, ≤ 49 chars, case-insensitive). Default: `HELIOS_DEFAULT_PROJECT` |
 | `x-helios-chat-id` | no | Continue a specific chat (UUID returned earlier). Default: derived, see §5 |
 | `x-helios-wait` | no | Non-streaming only: `sync` (default) or `async`, see §6 |
@@ -46,7 +48,8 @@ maps each Agent:
       "object": "model",
       "created": 1764806400,
       "owned_by": "gravity:<creator pseudonym>",
-      "helios": { "name": "Research Assistant", "description": "…", "visibility": "internal" }
+      "helios": { "name": "Research Assistant", "description": "…", "visibility": "internal",
+                  "picture": "/v1/models/3f0c…-agent-uuid/picture" }
     }
   ]
 }

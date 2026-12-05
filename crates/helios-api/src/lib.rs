@@ -74,6 +74,7 @@ fn api_router(_app: Option<&AppState>) -> OpenApiRouter<AppState> {
         .routes(routes!(routes::openai::chat_completions))
         .routes(routes!(routes::openai::models))
         .routes(routes!(routes::openai::model))
+        .routes(routes!(routes::openai::model_picture))
         .routes(routes!(routes::system::health))
         .routes(routes!(routes::system::status))
         .routes(routes!(routes::orchestrator::get, routes::orchestrator::put, routes::orchestrator::delete))
@@ -138,6 +139,7 @@ mod tests {
             "/api/v1/chats/{chat_id}",
             "/v1/models",
             "/v1/models/{model}",
+            "/v1/models/{model}/picture",
             "/health",
             "/api/v1/status",
             "/api/v1/provider-kinds",

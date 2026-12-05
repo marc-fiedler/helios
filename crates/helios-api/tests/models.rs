@@ -50,3 +50,33 @@ async fn models_lists_agents_and_reports_openai_errors() {
     assert_eq!(status, StatusCode::OK);
     app.drop_database().await;
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn agent_pictures_are_proxied_and_need_the_key() {
+    let mut catalog = FakeCatalog::with_agent();
+    catalog.agents[0].image_path = Some("/media/abc/file".into());
+    // The picture bytes come from Gravity's web host: a stand-in for it.
+    let web = axum::Router::new()
+        .route("/media/abc/file", axum::routing::get(|| async { ([("content-type", "image/png")], "PNGBYTES") }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, web).await });
+    let app = common::app(catalog, &[("HELIOS_GRAVITY_WEB_URL", &web_url)]).await;
+
+    let key = [("x-access-key", GOOD_KEY)];
+    let path = format!("/v1/models/{}/picture", FakeCatalog::AGENT_ID);
+    let (_, body) = app.send("GET", "/v1/models", &key, "").await;
+    assert_eq!(body["data"][0]["helios"]["picture"], path.as_str());
+
+    let (status, headers, body) = app.raw("GET", &path, &key, "").await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "PNGBYTES"));
+    assert_eq!(headers["content-type"], "image/png");
+
+    let (status, _) = app.send("GET", &path, &[("x-access-key", "wrong")], "").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let wrong_token = [("x-access-key", GOOD_KEY), ("x-snakenet-token", "wrong")];
+    let (status, _) = app.send("GET", &path, &wrong_token, "").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    app.drop_database().await;
+}

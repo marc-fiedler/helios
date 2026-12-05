@@ -27,7 +27,7 @@ fn caller<T>(request: &Request<T>) -> Result<Caller, Status> {
         return Err(Status::unauthenticated("bad snakenet token"));
     }
     let key = get("x-access-key").ok_or_else(|| Status::unauthenticated("no access key"))?;
-    Ok(Caller { access_key: Secret::new(key), user_fp: "fake".into() })
+    Ok(Caller { access_key: Secret::new(key), user_fp: "fake".into(), snakenet_token: None })
 }
 
 fn status(error: Error) -> Status {
@@ -74,7 +74,7 @@ fn agent(a: &Agent) -> pb::Agent {
                 ..Default::default()
             })
             .collect(),
-        image: None,
+        image: a.image_path.clone().map(|path| pb::AgentImage { path, ..Default::default() }),
     }
 }
 

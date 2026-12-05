@@ -70,6 +70,13 @@ for 10 s; `UNAUTHENTICATED` is never cached, so a re-enabled key works immediate
 | `UNAVAILABLE`, `DEADLINE_EXCEEDED` | one retry, then 502 `upstream_error` |
 | other | 502 `upstream_error` |
 
+A caller may send its own `x-snakenet-token` to `/v1`; it then replaces the configured one for that
+caller's Gravity calls, and cache entries are kept per token.
+
+Agent pictures: gRPC only names them (`Agent.image.path`), so Helios fetches the bytes from
+`HELIOS_GRAVITY_WEB_URL` + path for `GET /v1/models/{model}/picture` (only `/media/…`, no
+redirects, PNG/JPEG, ≤ 10 MB), after the caller's `Agent` lookup succeeded.
+
 Deadline per call: 5 s (`Get`), 10 s (`Search`/`Discover`).
 
 ## 3. Singularity

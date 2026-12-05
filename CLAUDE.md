@@ -146,6 +146,7 @@ surface `/v1`, admin surface `/api/v1`) ← `crates/helios-server` (the `helios`
 | 2026-12-05 | `helios_cancel_run` needs a quote of the user's message that contains a stop word | the model detects intent; this only stops a confused model from destroying work |
 | 2026-12-05 | Claude Code runs with `--tools ""`; Codex with its shell, exec, app and plugin features disabled but `code_mode_host` on | spikes S1/S2: no file access either way, and Codex reaches MCP through code mode |
 | 2026-12-05 | `${Nebula…}` placeholders in **private** MCP Tools are refused | a Tool body picks both the secret and the server it is sent to; a caller sees their own private Tools |
+| 2026-12-05 | `/v1` accepts the caller's `x-snakenet-token` (replaces the configured one for Gravity) and serves Agent pictures at `/v1/models/{model}/picture` from `HELIOS_GRAVITY_WEB_URL` | the Horizon desktop client holds both Gravity credentials and talks only to Helios |
 | 2026-12-05 | No `NebulaSecretResolver` yet | spike S4: mapping and trust model need an owner's decision |
 | 2026-12-05 | Stored messages, titles, plans, answers and suspended state are redacted (hashes are of the original); `rmcp` logging is capped at `warn` | the redaction audit found vault values in titles and, at debug level, tool arguments in logs |
 | 2026-12-05 | Added `DELETE /api/v1/orchestrator`, `HELIOS_MAX_RUNS_PER_USER` (3) and the run endpoints' own auth | reset for the smoke test; hardening; CHAT_API §6 needs callers to see their runs |

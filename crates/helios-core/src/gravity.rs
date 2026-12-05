@@ -12,6 +12,7 @@ use helios_proto::gravity::v1 as pb;
 use pb::agent_catalog_client::AgentCatalogClient;
 use pb::mcp_tool_catalog_client::McpToolCatalogClient;
 use pb::skill_catalog_client::SkillCatalogClient;
+use sha2::{Digest, Sha256};
 use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Request, Status};
 
@@ -25,6 +26,7 @@ const NEGATIVE_TTL: Duration = Duration::from_secs(10);
 const MAX_AGENTS_LISTED: usize = 1000;
 const PAGE_SIZE: i32 = 200;
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
+const MAX_PICTURE: usize = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ItemMeta {
@@ -44,8 +46,16 @@ pub struct Agent {
     pub system_prompt: String,
     /// `(name, description)` of the attached Skills.
     pub skills: Vec<(String, String)>,
+    /// Public path of the picture on Gravity's web host, when the Agent has one.
+    pub image_path: Option<String>,
     /// Served from the cache.
     pub cached: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Picture {
+    pub content_type: String,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -91,6 +101,8 @@ pub trait Catalog: Send + Sync {
     async fn discover_mcp_tools(&self, caller: &Caller, query: &str, limit: usize) -> Result<Vec<ItemMeta>>;
     async fn get_mcp_tool(&self, caller: &Caller, name: &str) -> Result<McpTool>;
     async fn get_skill(&self, caller: &Caller, name: &str) -> Result<Skill>;
+    /// The bytes behind an [`Agent::image_path`]. Only call it for an Agent the caller may see.
+    async fn picture(&self, path: &str) -> Result<Picture>;
     /// Whether the service accepts connections.
     async fn reachable(&self) -> bool;
 }
@@ -99,6 +111,8 @@ pub struct GrpcCatalog {
     endpoint: Endpoint,
     channel: Channel,
     snakenet_token: Secret,
+    web_url: String,
+    http: reqwest::Client,
 }
 
 fn meta(m: Option<pb::ItemMetadata>) -> ItemMeta {
@@ -119,6 +133,7 @@ fn agent(a: pb::Agent) -> Agent {
         meta: meta(a.metadata),
         system_prompt: a.system_prompt,
         skills: a.skills.into_iter().map(|s| (s.name, s.description)).collect(),
+        image_path: a.image.map(|i| i.path).filter(|p| !p.is_empty()),
         cached: false,
     }
 }
@@ -143,13 +158,25 @@ impl GrpcCatalog {
             .map_err(|_| Error::Config(format!("HELIOS_GRAVITY_GRPC_URL is not a valid URL: {url}")))?
             .connect_timeout(Duration::from_secs(3));
         let channel = endpoint.connect_lazy();
-        Ok(Self { endpoint, channel, snakenet_token })
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(SEARCH_DEADLINE)
+            .build()
+            .map_err(|e| Error::Config(format!("cannot build the HTTP client: {e}")))?;
+        Ok(Self { endpoint, channel, snakenet_token, web_url: "http://localhost:8000".into(), http })
+    }
+
+    /// Gravity's web host, which serves the Agent pictures (gRPC only names them).
+    pub fn with_web_url(mut self, url: &str) -> Self {
+        self.web_url = url.trim_end_matches('/').to_string();
+        self
     }
 
     fn request<T>(&self, caller: &Caller, message: T, deadline: Duration) -> Result<Request<T>> {
         let mut request = Request::new(message);
         request.set_timeout(deadline);
-        let token = self.snakenet_token.expose().parse().map_err(|_| {
+        let token = caller.snakenet_token.as_ref().unwrap_or(&self.snakenet_token);
+        let token = token.expose().parse().map_err(|_| {
             Error::Config("HELIOS_SNAKENET_TOKEN contains characters gRPC metadata cannot carry".into())
         })?;
         let key = caller
@@ -240,6 +267,38 @@ impl Catalog for GrpcCatalog {
         Ok(Skill { meta: meta(skill.metadata), body: skill.body })
     }
 
+    async fn picture(&self, path: &str) -> Result<Picture> {
+        // The path comes from the catalog: only ever a media file on the configured host.
+        if !path.starts_with("/media/") || path.contains("..") || path.contains(['?', '#', '\\']) {
+            return Err(Error::Upstream("Gravity named an unexpected picture path".into()));
+        }
+        let failed = |_| Error::Upstream("could not load the picture from Gravity".into());
+        let mut response = self.http.get(format!("{}{path}", self.web_url)).send().await.map_err(failed)?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(Error::NotFound("the Agent's picture no longer exists".into()));
+        }
+        if !response.status().is_success() {
+            return Err(Error::Upstream(format!("Gravity answered {} for the picture", response.status())));
+        }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        if !matches!(content_type.as_str(), "image/png" | "image/jpeg") {
+            return Err(Error::Upstream("Gravity's picture is not a PNG or JPEG".into()));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(failed)? {
+            if bytes.len() + chunk.len() > MAX_PICTURE {
+                return Err(Error::Upstream("Gravity's picture is too large".into()));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(Picture { content_type, bytes })
+    }
+
     async fn reachable(&self) -> bool {
         tokio::time::timeout(Duration::from_secs(2), self.endpoint.connect()).await.is_ok_and(|r| r.is_ok())
     }
@@ -324,8 +383,11 @@ impl CachedCatalog {
     }
 }
 
+/// A caller-supplied token is part of the identity of a cache entry: an entry made with a valid
+/// token must not answer a request carrying another one.
 fn key(caller: &Caller, rpc: &'static str, value: impl Into<String>) -> CacheKey {
-    (caller.user_fp.clone(), rpc, value.into())
+    let token = caller.snakenet_token.as_ref().map(|t| hex::encode(Sha256::digest(t.expose())));
+    (format!("{}:{}", caller.user_fp, token.unwrap_or_default()), rpc, value.into())
 }
 
 #[async_trait]
@@ -380,6 +442,10 @@ impl Catalog for CachedCatalog {
             _ => None,
         };
         Ok(self.cached(key(caller, "skill", name.to_lowercase()), Cached::Skill, unwrap, fetch).await?.0)
+    }
+
+    async fn picture(&self, path: &str) -> Result<Picture> {
+        self.inner.picture(path).await
     }
 
     async fn reachable(&self) -> bool {

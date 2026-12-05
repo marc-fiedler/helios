@@ -393,6 +393,7 @@ services; secrets have no defaults.
 | `HELIOS_SECRET_KEY` | — (required for `serve`) | base64 32 bytes; credential encryption + user fingerprints. `helios gen-key` prints one |
 | `HELIOS_SNAKENET_TOKEN` | — (required) | sent as `x-snakenet-token` to Gravity |
 | `HELIOS_GRAVITY_GRPC_URL` | `http://localhost:50051` | Gravity catalog |
+| `HELIOS_GRAVITY_WEB_URL` | `http://localhost:8000` | Gravity web host, for Agent pictures |
 | `HELIOS_GRAVITY_CACHE_SECS` | `60` | TTL for Agents/Skills/MCP Tools per access key (0 = off) |
 | `HELIOS_SINGULARITY_GRPC_URL` | `http://localhost:8421` | Singularity gRPC |
 | `HELIOS_PROJECT_COLLECTION_PREFIX` | `helios-project-` | collection = prefix + project name |

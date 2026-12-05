@@ -109,6 +109,9 @@ impl Helios {
         let redactor = Redactor::default();
         redactor.add(caller.access_key.expose());
         redactor.add(self.config.snakenet_token.expose());
+        if let Some(token) = &caller.snakenet_token {
+            redactor.add(token.expose());
+        }
         redactor.add(self.config.admin_token.expose());
         for value in self.secret_resolver.known_values() {
             redactor.add(&value);

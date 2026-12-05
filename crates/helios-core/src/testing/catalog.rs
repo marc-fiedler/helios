@@ -6,7 +6,7 @@ use async_trait::async_trait;
 
 use crate::auth::Caller;
 use crate::error::{Error, Result};
-use crate::gravity::{Agent, Catalog, ItemKey, ItemMeta, McpTool, Skill};
+use crate::gravity::{Agent, Catalog, ItemKey, ItemMeta, McpTool, Picture, Skill};
 
 /// Access keys the fake accepts / treats specially.
 pub const GOOD_KEY: &str = "good-key";
@@ -105,6 +105,10 @@ impl Catalog for FakeCatalog {
     async fn get_skill(&self, caller: &Caller, name: &str) -> Result<Skill> {
         self.check(caller)?;
         self.skills.iter().find(|s| s.meta.name.eq_ignore_ascii_case(name)).cloned().ok_or_else(missing)
+    }
+
+    async fn picture(&self, path: &str) -> Result<Picture> {
+        Ok(Picture { content_type: "image/png".into(), bytes: path.as_bytes().to_vec() })
     }
 
     async fn reachable(&self) -> bool {

@@ -43,7 +43,8 @@ pub struct Dependencies {
 
 impl Dependencies {
     pub fn from_config(config: &Config) -> Result<Self> {
-        let grpc = gravity::GrpcCatalog::new(&config.gravity_grpc_url, config.snakenet_token.clone())?;
+        let grpc = gravity::GrpcCatalog::new(&config.gravity_grpc_url, config.snakenet_token.clone())?
+            .with_web_url(&config.gravity_web_url);
         Ok(Self {
             catalog: Arc::new(gravity::CachedCatalog::new(Arc::new(grpc), config.gravity_cache)),
             providers: Arc::new(providers::DefaultFactory::new(config.cli_workdir.clone(), config.max_tool_rounds)),

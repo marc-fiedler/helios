@@ -27,7 +27,8 @@ impl FromRequestParts<AppState> for AccessKey {
 
     async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, Self::Rejection> {
         let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
-        Ok(Self(app.caller(header("x-access-key"), header(header::AUTHORIZATION.as_str()))?))
+        let caller = app.caller(header("x-access-key"), header(header::AUTHORIZATION.as_str()))?;
+        Ok(Self(caller.with_snakenet_token(header("x-snakenet-token"))?))
     }
 }
 
@@ -47,6 +48,20 @@ pub async fn model(
     Path(model): Path<String>,
 ) -> Result<Json<ModelObject>, OpenAiError> {
     Ok(Json(app.model(&caller, &model).await?))
+}
+
+/// The Agent's picture, proxied from Gravity so clients only ever talk to Helios.
+#[utoipa::path(get, path = "/v1/models/{model}/picture", tag = "openai", params(("model" = String, Path,)),
+    responses((status = 200, description = "Image bytes", content_type = "image/png"),
+        (status = 404, body = OpenAiErrorBody)))]
+pub async fn model_picture(
+    State(app): State<AppState>,
+    AccessKey(caller): AccessKey,
+    Path(model): Path<String>,
+) -> Result<Response, OpenAiError> {
+    let picture = app.model_picture(&caller, &model).await?;
+    let headers = [(header::CONTENT_TYPE, picture.content_type), (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into())];
+    Ok((headers, picture.bytes).into_response())
 }
 
 fn chat_headers(headers: &HeaderMap) -> ChatHeaders {

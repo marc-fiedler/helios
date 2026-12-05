@@ -10,6 +10,8 @@ use crate::error::{Error, Result};
 pub struct Caller {
     pub access_key: Secret,
     pub user_fp: String,
+    /// The caller's own `x-snakenet-token`; `None` means Helios's configured one is used.
+    pub snakenet_token: Option<Secret>,
 }
 
 /// `x-access-key` wins; otherwise `Authorization: Bearer <key>`.
@@ -30,7 +32,20 @@ impl Helios {
         if !key.bytes().all(|b| (0x21..0x7f).contains(&b)) || key.len() > 1024 {
             return Err(Error::InvalidAccessKey("the access key contains invalid characters".into()));
         }
-        Ok(Caller { access_key: Secret::new(key), user_fp: self.secrets.fingerprint(key) })
+        Ok(Caller { access_key: Secret::new(key), user_fp: self.secrets.fingerprint(key), snakenet_token: None })
+    }
+}
+
+impl Caller {
+    /// Use the caller's `x-snakenet-token` for Gravity instead of the configured one. Gravity
+    /// decides whether it is valid. A blank value is ignored.
+    pub fn with_snakenet_token(mut self, token: Option<&str>) -> Result<Self> {
+        let Some(token) = token.map(str::trim).filter(|t| !t.is_empty()) else { return Ok(self) };
+        if !token.bytes().all(|b| (0x21..0x7f).contains(&b)) || token.len() > 1024 {
+            return Err(Error::InvalidAccessKey("the x-snakenet-token contains invalid characters".into()));
+        }
+        self.snakenet_token = Some(Secret::new(token));
+        Ok(self)
     }
 }
 
@@ -50,7 +65,10 @@ mod tests {
 
     #[test]
     fn debug_of_a_caller_has_no_key() {
-        let caller = Caller { access_key: Secret::new("very-secret-key"), user_fp: "ab".into() };
+        let caller = Caller { access_key: Secret::new("very-secret-key"), user_fp: "ab".into(), snakenet_token: None }
+            .with_snakenet_token(Some("very-secret-token"))
+            .unwrap();
         assert!(!format!("{caller:?}").contains("very-secret-key"));
+        assert!(!format!("{caller:?}").contains("very-secret-token"));
     }
 }
