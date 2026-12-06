@@ -47,6 +47,7 @@ export const api = {
     const query = new URLSearchParams(Object.entries(params).filter(([, v]) => v));
     return request(`/api/v1/traces?${query}`);
   },
+  purgeTraces: () => request('/api/v1/traces', { method: 'DELETE' }),
   trace: (runId) => request(`/api/v1/traces/${enc(runId)}`),
   traceEvents: (runId, after) => request(`/api/v1/traces/${enc(runId)}/events?after=${after}`),
   cancelRun: (runId) => request(`/api/v1/runs/${enc(runId)}/cancel`, { method: 'POST' }),

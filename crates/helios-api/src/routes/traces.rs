@@ -2,6 +2,7 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use helios_core::retention::PurgeReport;
 use helios_core::traces::{ChatDetail, EventPage, TraceDetail, TracePage, TraceQuery};
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -15,6 +16,13 @@ use crate::error::{ApiResult, ErrorBody};
     responses((status = 200, body = TracePage), (status = 400, body = ErrorBody)))]
 pub async fn list(State(app): State<AppState>, Query(query): Query<TraceQuery>) -> ApiResult<Json<TracePage>> {
     Ok(Json(app.traces(query).await?))
+}
+
+/// Purge all traces and call logs. Cannot be undone. Chats, messages and memory stay.
+#[utoipa::path(delete, path = "/api/v1/traces", tag = "traces",
+    responses((status = 200, body = PurgeReport)))]
+pub async fn purge(State(app): State<AppState>) -> ApiResult<Json<PurgeReport>> {
+    Ok(Json(app.purge_traces().await?))
 }
 
 /// One run with its plan, agents, model calls, tool calls and events.

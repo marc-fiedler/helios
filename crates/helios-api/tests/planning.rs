@@ -90,11 +90,11 @@ async fn planner_discovers_tools_and_an_invalid_plan_is_repaired_once() {
     // The repair round names every problem.
     let repair = calls[3].messages.last().unwrap().plain_text();
     assert!(repair.contains("agent_count") && repair.contains("made-up"), "{repair}");
-    // The worker gets the persona and the agent's task, on the orchestrator's model.
+    // The answer gets the persona without the planner's task, on the orchestrator's model.
     let worker = &calls[4];
     assert_eq!(worker.model, "orchestrator");
     let system = worker.messages[0].plain_text();
-    assert!(system.contains("meticulous") && system.contains("Answer the user."), "{system}");
+    assert!(system.contains("meticulous") && !system.contains("Answer the user."), "{system}");
 
     let events = events(&app).await;
     assert_eq!(find(&events, "decision.plan_invalid").len(), 1);

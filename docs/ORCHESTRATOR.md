@@ -344,9 +344,10 @@ One call to the orchestrator model, streamed to the client:
 **SIMPLE runs** have no acknowledgement. Who answers depends on the single agent:
 
 - **A text task the orchestrator's model is a candidate for** (§5): it answers the user directly in
-  one call. System message = persona + the plan's `system_prompt` + client instructions + memory;
-  it gets the conversation, the granted MCP servers and the client's tools, and its output is
-  streamed.
+  one call. System message = persona + client instructions + memory. The plan's `system_prompt` is
+  **not** included: the planner writes it under the orchestrator's instructions, which must never
+  speak over the Agent's own system prompt. It gets the conversation, the granted MCP servers and
+  the client's tools, and its output is streamed.
 - **Anything else** (a picture, or a level the orchestrator's model is not designated for): the agent
   runs as a worker (§6.3) and the synthesis above phrases the answer. The client's sampling
   parameters and tools apply to the synthesis only.

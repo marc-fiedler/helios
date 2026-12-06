@@ -116,3 +116,58 @@ async fn content_policy_none_stores_only_lengths_and_hashes() {
     assert!(events.contains("sha256"));
     app.drop_database().await;
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn purge_removes_logs_but_keeps_conversations() {
+    let model = simple_orchestrator(|_, _| text("an answer"));
+    let app = common::app_with(FakeCatalog::with_agent(), Some(model), &[]).await;
+    app.configure(&[("orchestrator", true)]).await;
+    let body = json!({"model": "Research Assistant", "messages": [{"role": "user", "content": "a question"}]});
+    let (_, completion) =
+        app.send("POST", "/v1/chat/completions", &[("x-access-key", GOOD_KEY)], &body.to_string()).await;
+    let run_id = completion["helios"]["run_id"].as_str().unwrap();
+    app.memory_settled().await;
+    let (_, detail) = app.send("GET", &format!("/api/v1/traces/{run_id}"), &[], "").await;
+    let chat_id = detail["run"]["chat_id"].as_str().unwrap();
+
+    let (status, report) = app.send("DELETE", "/api/v1/traces", &[], "").await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["runs_deleted"], 1);
+    assert_eq!(report["runs_kept"], 0);
+    assert!(report["events_deleted"].as_u64().unwrap() > 0);
+
+    let (_, page) = app.send("GET", "/api/v1/traces", &[], "").await;
+    assert_eq!(page["items"], json!([]));
+    let pool = app.pool().await;
+    let left: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM trace_events) + (SELECT count(*) FROM llm_calls) + \
+         (SELECT count(*) FROM tool_calls) + (SELECT count(*) FROM run_agents)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
+    let (_, chat) = app.send("GET", &format!("/api/v1/chats/{chat_id}"), &[], "").await;
+    assert_eq!(chat["messages"].as_array().unwrap().len(), 2);
+
+    // The next upload must not rewrite the purged turn with what is left to know about it (made
+    // visible here by renaming the chat's Agent, the fallback speaker).
+    sqlx::query("UPDATE chats SET agent_name = 'Someone Else'").execute(&pool).await.unwrap();
+    pool.close().await;
+    let before = app.memory.dialogs();
+    let body = json!({"model": "Research Assistant", "messages": [
+        {"role": "user", "content": "a question"},
+        {"role": "assistant", "content": "an answer"},
+        {"role": "user", "content": "another question"}]});
+    let (status, completion) =
+        app.send("POST", "/v1/chat/completions", &[("x-access-key", GOOD_KEY)], &body.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{completion}");
+    app.memory_settled().await;
+    let first = before.iter().find(|d| d.dialog_id == format!("{chat_id}/0")).expect("first turn");
+    let after = app.memory.dialogs();
+    let kept = after.iter().find(|d| d.dialog_id == first.dialog_id).expect("still stored");
+    assert_eq!(format!("{kept:?}"), format!("{first:?}"));
+    assert!(after.len() > before.len(), "the new turn is uploaded");
+    app.drop_database().await;
+}

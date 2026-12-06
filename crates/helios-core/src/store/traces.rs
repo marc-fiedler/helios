@@ -125,9 +125,11 @@ impl Store {
     pub async fn insert_events(&self, events: &[NewEvent]) -> Result<()> {
         let mut tx = self.pool().begin().await?;
         for e in events {
+            // Nothing is written for a conversation that was deleted meanwhile. The key-share lock
+            // makes a concurrent deletion wait for this batch and then remove it.
             sqlx::query(
                 "INSERT INTO trace_events (run_id, chat_id, project_id, user_fp, span_id, parent_span_id, kind, \
-                 payload, ts) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                 payload, ts) SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 FROM chats WHERE id = $2 FOR KEY SHARE",
             )
             .bind(e.run_id)
             .bind(e.chat_id)

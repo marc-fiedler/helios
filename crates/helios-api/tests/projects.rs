@@ -218,6 +218,29 @@ async fn only_owners_and_administrators_see_a_project_and_only_owners_change_it(
     app.drop_database().await;
 }
 
+/// Rows of any table that still belong to a conversation, including events that were queued.
+async fn left_of(app: &common::TestApp, chat_id: String) -> i64 {
+    app.core.flush().await;
+    let pool = app.pool().await;
+    let count = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM chats WHERE id = $1) \
+         + (SELECT count(*) FROM messages WHERE chat_id = $1) \
+         + (SELECT count(*) FROM memory_turns WHERE chat_id = $1) \
+         + (SELECT count(*) FROM active_conversations WHERE chat_id = $1) \
+         + (SELECT count(*) FROM runs WHERE chat_id = $1) \
+         + (SELECT count(*) FROM trace_events WHERE chat_id = $1) \
+         + (SELECT count(*) FROM llm_calls l JOIN runs r ON r.id = l.run_id WHERE r.chat_id = $1) \
+         + (SELECT count(*) FROM llm_calls l WHERE l.run_id IS NOT NULL \
+            AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = l.run_id))",
+    )
+    .bind(uuid::Uuid::parse_str(&chat_id).unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    count
+}
+
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
 async fn deleting_removes_the_collections_even_after_an_outage() {
@@ -241,6 +264,8 @@ async fn deleting_removes_the_collections_even_after_an_outage() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(app.memory.deleted_collections(), std::slice::from_ref(&collection));
     assert!(app.memory.dialogs().iter().all(|d| d.collection != collection));
+    assert_eq!(left_of(&app, string(&second["id"])).await, 0, "the conversation left rows behind");
+    assert!(left_of(&app, string(&first["helios"]["chat_id"])).await > 0, "the other one is untouched");
     // Without an active conversation the latest one takes over.
     let session = ok(&app, GOOD_KEY, "GET", "/v1/session", Value::Null).await;
     assert_eq!(session["conversation"]["id"], first["helios"]["chat_id"]);
@@ -253,6 +278,8 @@ async fn deleting_removes_the_collections_even_after_an_outage() {
     app.memory.down.store(false, Ordering::SeqCst);
     app.core.purge_collections().await;
     assert_eq!(app.memory.deleted_collections(), [collection, remaining]);
+
+    assert_eq!(left_of(&app, string(&first["helios"]["chat_id"])).await, 0, "the project left rows behind");
 
     // Nothing left: the next visit starts over.
     let session = ok(&app, GOOD_KEY, "GET", "/v1/session", Value::Null).await;

@@ -92,7 +92,7 @@ fn api_router(_app: Option<&AppState>) -> OpenApiRouter<AppState> {
         .routes(routes!(routes::dashboard::stats))
         .routes(routes!(routes::runs::get))
         .routes(routes!(routes::runs::cancel))
-        .routes(routes!(routes::traces::list))
+        .routes(routes!(routes::traces::list, routes::traces::purge))
         .routes(routes!(routes::traces::get))
         .routes(routes!(routes::traces::events))
         .routes(routes!(routes::traces::chat))

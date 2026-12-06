@@ -103,11 +103,20 @@ outputs and tool previews are stored. `tests/redaction.rs` audits every table an
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/api/v1/traces?user_fp=&project=&chat_id=&agent=&status=&from=&to=&q=&limit=&cursor=` | run list (newest first): started, user_fp, project, chat, agent, complexity, status, agents, tokens, duration |
+| `DELETE` | `/api/v1/traces` | purge all traces and call logs (below) |
 | `GET` | `/api/v1/traces/{run_id}` | run + plan + agents + llm calls + tool calls + events (ordered) — everything the detail page needs in one call |
 | `GET` | `/api/v1/traces/{run_id}/events?after=<id>` | incremental events for a live run (the page polls every 2 s while the run is active) |
 | `GET` | `/api/v1/chats/{chat_id}` | a chat's messages and its runs |
 | `GET` | `/api/v1/runs/{run_id}` | live snapshot (status, agents) — also used by control turns |
 | `POST` | `/api/v1/runs/{run_id}/cancel` | stop a run |
+
+**Purge** (`DELETE /api/v1/traces`, the *Purge logs* button, behind an AlertDialog) deletes every
+finished run with its agents, model calls, tool calls and trace events, and the calls made outside
+runs (provider tests). Dashboard and provider statistics are computed from these tables, so they
+restart from zero. Kept: runs that are working, waiting for client tool results or holding an
+undelivered answer; chats, messages, memory and quota snapshots. The planner no longer sees the topic
+names of purged turns; memory already uploaded for them is not rewritten. Process logs on stdout are
+not Helios's to delete.
 
 ## 6. Traces page (SPA)
 

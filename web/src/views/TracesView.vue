@@ -1,8 +1,9 @@
 <!-- @ai-purpose: Run list with search and filters, newest first, "load more" cursor paging. -->
 <script setup>
 import { onMounted, reactive, ref, watch } from 'vue';
-import { PhArrowClockwise, PhMagnifyingGlass, PhX } from '@phosphor-icons/vue';
+import { PhArrowClockwise, PhMagnifyingGlass, PhTrash, PhX } from '@phosphor-icons/vue';
 import { toast } from 'vue-sonner';
+import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import PageContainer from '@/components/PageContainer.vue';
 import PageHeader from '@/components/PageHeader.vue';
@@ -26,6 +27,8 @@ const filters = reactive({ q: '', user_fp: '', project: '', agent: '', status: A
 const items = ref(null);
 const cursor = ref(null);
 const loading = ref(false);
+const purgeOpen = ref(false);
+const purging = ref(false);
 let timer;
 let sequence = 0;
 
@@ -57,6 +60,20 @@ async function load(more = false) {
   }
 }
 
+async function purge() {
+  purging.value = true;
+  try {
+    const result = await api.purgeTraces();
+    const kept = result.runs_kept ? ` ${result.runs_kept} unfinished or undelivered kept.` : '';
+    toast.success(`Purged ${result.runs_deleted} runs and ${result.events_deleted} events.${kept}`);
+    await load();
+  } catch (e) {
+    toast.error(e.message);
+  } finally {
+    purging.value = false;
+  }
+}
+
 watch(
   () => [filters.q, filters.user_fp, filters.project, filters.agent],
   () => {
@@ -73,6 +90,9 @@ const filtered = () => Object.values(params('')).some(Boolean);
 <template>
   <PageContainer>
     <PageHeader :icon="NAV.traces.icon" :title="NAV.traces.label" subtitle="Every run, decision, tool call and token.">
+      <template #secondary>
+        <Button variant="destructive" :disabled="purging" @click="purgeOpen = true"><PhTrash weight="bold" /> Purge logs</Button>
+      </template>
       <template #primary>
         <Button variant="outline" :disabled="loading" @click="load()"><PhArrowClockwise weight="bold" /> Refresh</Button>
       </template>
@@ -150,5 +170,12 @@ const filtered = () => Object.values(params('')).some(Boolean);
         <Button variant="outline" :disabled="loading" @click="load(true)">Load more</Button>
       </div>
     </template>
+    <ConfirmDialog
+      v-model:open="purgeOpen"
+      title="Purge all logs and traces?"
+      text="Every finished run is deleted with its model calls, tool calls and trace events, whatever the filters show. Dashboard and provider statistics start from zero. Conversations and their memory stay. This cannot be undone."
+      action="Purge"
+      @confirm="purge"
+    />
   </PageContainer>
 </template>

@@ -180,4 +180,34 @@ impl Store {
         }
         Ok(deleted)
     }
+
+    /// Delete every finished run with its agents, model and tool calls and trace events. Runs that
+    /// are still needed stay: working (`active` or unfinished), waiting for client tool results, or
+    /// holding an answer its chat has not received. Returns (runs deleted, events deleted, runs kept).
+    pub async fn purge_traces(&self, active: &[Uuid]) -> Result<(u64, u64, i64)> {
+        let mut tx = self.pool().begin().await?;
+        let runs = sqlx::query(
+            "DELETE FROM runs r WHERE r.finished_at IS NOT NULL AND r.status <> 'awaiting_client_tool' \
+             AND r.id <> ALL($1) AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.pending_run_id = r.id)",
+        )
+        .bind(active)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        let events = sqlx::query(
+            "DELETE FROM trace_events e WHERE e.run_id <> ALL($1) \
+             AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = e.run_id)",
+        )
+        .bind(active)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        // Calls outside any run: provider connection tests.
+        for sql in ["DELETE FROM tool_calls WHERE run_id IS NULL", "DELETE FROM llm_calls WHERE run_id IS NULL"] {
+            sqlx::query(sql).execute(&mut *tx).await?;
+        }
+        let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM runs").fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        Ok((runs, events, kept))
+    }
 }

@@ -29,10 +29,11 @@ pub fn repair(errors: &[String]) -> String {
     format!("The plan is invalid:\n{list}\nReply with the corrected plan as one JSON object only.")
 }
 
-/// The system message of the single agent of a SIMPLE run: it speaks to the user as the persona.
-pub fn simple(agent: &Agent, task: &str, instructions: Option<&str>) -> String {
-    let system = format!("{}\n\n## Your task\n{}", persona(agent), task.trim());
-    with_client_instructions(system, instructions)
+/// The system message of a directly answered SIMPLE run: the persona alone. The plan's task is left
+/// out on purpose: the planner writes it under the orchestrator's instructions, which would then
+/// speak over the Agent's own system prompt.
+pub fn simple(agent: &Agent, instructions: Option<&str>) -> String {
+    with_client_instructions(persona(agent), instructions)
 }
 
 /// The acknowledgement of a COMPLEX request, in the persona's voice.

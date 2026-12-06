@@ -28,7 +28,7 @@ impl RunContext {
 
     pub(crate) async fn simple(&self, plan: &Plan, agent_id: Uuid, memory: &[Snippet]) -> Result<Outcome> {
         let agent = plan.agents.first().ok_or_else(|| Error::Internal("a plan without agents".into()))?;
-        let mut system = prompts::simple(&self.agent, &agent.system_prompt, self.request.instructions.as_deref());
+        let mut system = prompts::simple(&self.agent, self.request.instructions.as_deref());
         if let Some(context) = context_block(memory) {
             system.push_str("\n\n");
             system.push_str(&context);

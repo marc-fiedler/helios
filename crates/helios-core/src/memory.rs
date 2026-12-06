@@ -673,10 +673,17 @@ impl Helios {
         let speakers = self.store.run_agent_names(chat_id).await.map_err(local)?;
         let shown = self.store.message_pictures(chat_id).await.map_err(local)?;
         let uploaded = self.store.memory_turns(chat_id).await.map_err(local)?;
+        let purged: HashSet<i32> = turn_loops(&messages)
+            .iter()
+            .filter(|l| l.messages.last().and_then(|m| m.run_id).is_some_and(|id| !speakers.contains_key(&id)))
+            .map(|l| l.seq)
+            .collect();
         let mut report = IngestReport { status: "unchanged", chunks: 0, picture_errors: Vec::new() };
         for (seq, dialog) in loop_dialogs(&chat, &chat.collection, &messages, &topics, &speakers, &shown) {
             let fingerprint = dialog.fingerprint();
-            if uploaded.get(&seq) == Some(&fingerprint) {
+            // A turn whose run was purged has lost its topics and speaker: keep what Singularity has
+            // instead of overwriting it with less.
+            if uploaded.get(&seq).is_some_and(|known| *known == fingerprint || purged.contains(&seq)) {
                 continue;
             }
             let result = self.memory.ingest_dialog(&dialog).await?;

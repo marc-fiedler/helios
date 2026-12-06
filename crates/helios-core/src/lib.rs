@@ -18,7 +18,7 @@ pub mod orchestrator;
 pub mod persona;
 pub mod projects;
 pub mod providers;
-mod retention;
+pub mod retention;
 pub mod runs;
 pub mod specialisation;
 pub mod stats;

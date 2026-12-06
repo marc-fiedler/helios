@@ -176,6 +176,9 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         sqlx::query("DELETE FROM chats WHERE id = $1").bind(id).execute(&mut *tx).await?;
+        // Everything else cascades from the chat; trace events have no foreign key. After the chat,
+        // so that a batch being written right now is committed and seen (`insert_events`).
+        sqlx::query("DELETE FROM trace_events WHERE chat_id = $1").bind(id).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -191,6 +194,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         sqlx::query("DELETE FROM projects WHERE id = $1").bind(id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM trace_events WHERE project_id = $1").bind(id).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
     }

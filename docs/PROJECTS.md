@@ -68,10 +68,11 @@ user who has nothing yet.
   caption of its picture with the context of each run, so it does not depend on retrieval.
 - Context is read from the active conversation's collection only.
 
-**Deleting** a conversation or project removes its rows and queues the collections in the same
+**Deleting** a conversation or project removes its rows (messages, stored pictures, runs, model and
+tool calls, trace events) and queues the collections in the same
 transaction; Helios deletes them (`DeleteProject`) at once and retries every minute while
 Singularity is unavailable. A conversation with a task still working cannot be deleted (409).
-Run traces are not part of this: they expire after `HELIOS_TRACE_RETENTION_DAYS`.
+Not covered: server logs (ids only, no content) and whatever model providers keep on their side.
 
 ## 5. API
 
