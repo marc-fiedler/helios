@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::Store;
 use crate::error::Result;
+use crate::orchestrator::activity::ModelHistory;
 use crate::providers::QuotaSnapshot;
 
 #[derive(Debug, Clone)]
@@ -68,11 +69,13 @@ pub struct NewToolCall<'a> {
 }
 
 impl Store {
-    /// When each configured model last answered.
-    pub async fn models_last_used(&self) -> Result<Vec<(Uuid, DateTime<Utc>)>> {
+    /// How each configured model has done so far.
+    pub async fn model_history(&self) -> Result<Vec<ModelHistory>> {
         Ok(sqlx::query_as(
-            "SELECT model_id, max(started_at) FROM llm_calls \
-                 WHERE status = 'ok' AND model_id IS NOT NULL GROUP BY model_id",
+            "SELECT model_id, max(started_at) FILTER (WHERE status = 'ok') AS last_success, \
+             count(*) FILTER (WHERE status = 'ok') AS successes, \
+             count(*) FILTER (WHERE status IN ('error', 'rate_limited')) AS errors \
+             FROM llm_calls WHERE model_id IS NOT NULL GROUP BY model_id",
         )
         .fetch_all(self.pool())
         .await?)

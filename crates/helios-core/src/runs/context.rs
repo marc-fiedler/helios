@@ -163,6 +163,7 @@ impl RunContext {
         let purpose = call.purpose;
         let model_id = model.model.id;
         let app = self.app.clone();
+        let _running = self.app.activity.running(model_id);
         let result = async {
             let (id, stream) = self.start_call(model, call, run_agent_id, cancel, trace).await?;
             let mut answered = false;
@@ -181,9 +182,13 @@ impl RunContext {
         }
         .await;
         match &result {
-            Ok(_) => self.app.activity.answered(model_id),
+            Ok(_) => {
+                self.app.activity.answered(model_id);
+                self.app.activity.count(model_id, true);
+            }
             Err(e) if !matches!(e.kind, ProviderErrorKind::Cancelled | ProviderErrorKind::BadRequest) => {
-                self.app.activity.failed(model_id)
+                self.app.activity.failed(model_id);
+                self.app.activity.count(model_id, false);
             }
             Err(_) => {}
         }

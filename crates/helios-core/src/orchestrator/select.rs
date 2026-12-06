@@ -15,6 +15,7 @@ use tokio::sync::OwnedMutexGuard;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::activity::ModelActivity;
 use super::plan::PlanAgent;
 use super::settings::ResolvedModel;
 use crate::error::{Error, Result};
@@ -57,7 +58,7 @@ pub(crate) struct Choice<'a> {
 /// The model to try now.
 pub(crate) struct Pick<'a> {
     pub model: &'a ResolvedModel,
-    /// `uncensored`, `orchestrator`, `recently_used` or `unused`.
+    /// `uncensored`, `orchestrator`, `recently_used` or `best_record`.
     pub reason: &'static str,
     pub probe: Arc<Probe>,
     /// Set while this attempt wakes a sleeping model.
@@ -93,10 +94,10 @@ impl<'a> Choice<'a> {
             "uncensored"
         } else if id == self.run.settings.orchestrator.model.id {
             "orchestrator"
-        } else if activity.was_used(id) {
+        } else if activity.is_warm(id) {
             "recently_used"
         } else {
-            "unused"
+            "best_record"
         };
         self.untried.retain(|m| m.model.id != id);
         let has_fallback = !self.untried.is_empty();
@@ -128,6 +129,7 @@ impl Pick<'_> {
     /// that sends nothing within `timeout` is given up on.
     pub(crate) async fn watch<T>(
         &mut self,
+        activity: &ModelActivity,
         timeout: std::time::Duration,
         work: impl Future<Output = Result<T, ProviderError>>,
     ) -> Result<T, ProviderError> {
@@ -140,10 +142,13 @@ impl Pick<'_> {
                 self.wake = None;
                 work.await
             }
-            _ = tokio::time::sleep(timeout), if self.has_fallback => Err(ProviderError::new(
-                ProviderErrorKind::Connect,
-                format!("the model did not respond within {} seconds", timeout.as_secs()),
-            )),
+            _ = tokio::time::sleep(timeout), if self.has_fallback => {
+                activity.count(self.model.model.id, false);
+                Err(ProviderError::new(
+                    ProviderErrorKind::Connect,
+                    format!("the model did not respond within {} seconds", timeout.as_secs()),
+                ))
+            }
         }
     }
 }

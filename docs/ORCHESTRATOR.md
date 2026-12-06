@@ -209,7 +209,7 @@ flowchart TD
     c -- "none" --> e1
     c --> q{"provider has credits<br/>or usage left?"}
     q -- "none left" --> f["fail: rate_limited"]
-    q --> turn["try ONE: not failing, then the orchestrator model,<br/>then the most recently used"]
+    q --> turn["try ONE: not failing, then the orchestrator model,<br/>then recently used, then idle with the best record"]
     turn --> ok{"answers?"}
     ok -- yes --> done["serves the agent"]
     ok -- "no, and nothing produced yet" --> turn
@@ -220,9 +220,13 @@ flowchart TD
   level, the levels that do exist.
 - No uncensored model at all → `no_uncensored_model`. A censored model never stands in.
 - **One model at a time.** Only the chosen model is called; agents do not spread over the
-  candidates. Order of preference: the orchestrator's model (it has just planned, so it is awake),
-  then the most recently used, then never used ones by name. A recently used model that
-  does not match the filters above is not a candidate.
+  candidates. Order of preference: the orchestrator's model (it has just planned, so it is awake);
+  then models that answered in the last 10 minutes, most recent first; then all others, **idle
+  before busy** (a call running in this process), then by **success record**. A recently used model
+  that does not match the filters above is not a candidate.
+- **Success record** = (successes + 1) / (successes + errors + 2) over the recorded calls, so a
+  model without calls stands at 50 %. Refused requests (HTTP 400) and cancelled calls do not count.
+  Equal records are ordered by name.
 - **Waking.** A model that has not answered for 10 minutes counts as asleep. Only one sleeping
   model is woken at a time, across all runs: others wait for its first sign of life and then choose
   again, so agents join an awake model instead of waking another.
@@ -230,12 +234,13 @@ flowchart TD
   `HELIOS_MODEL_RESPONSE_TIMEOUT_SECS` (only while a next candidate exists). Not after the model
   produced text, a file or a tool call: the user may have seen it or a tool may have acted. A failed
   model is tried last for 5 minutes (a refused request, HTTP 400, does not count against it).
-- Recency is read from the recorded calls at start-up; failures are forgotten on restart.
+- Recency and record are read from the recorded calls at start-up; the 5-minute penalty is forgotten
+  on restart, and a silent model's abandoned call is recorded as cancelled, not as an error.
 - Planning, acknowledgement, synthesis, control turns and a directly answered SIMPLE request
   (§6.5) use the orchestrator model; they do not fail over.
 
 Every choice is a `decision.model_selected` trace event with the reason (`resumed`, `uncensored`,
-`orchestrator`, `recently_used`, `unused`; `resumed` is the orchestrator continuing after client
+`orchestrator`, `recently_used`, `best_record`; `resumed` is the orchestrator continuing after client
 tool results) and the agent's `solver_purpose` and
 `solver_complexity`; giving up on a model is `decision.model_failed_over`.
 

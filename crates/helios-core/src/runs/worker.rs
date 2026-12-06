@@ -88,7 +88,10 @@ impl RunContext {
                 client_tools: Vec::new(),
                 probe: Some(pick.probe.clone()),
             };
-            match pick.watch(self.app.config.model_response_timeout, conversation.run(call, |_| ())).await {
+            match pick
+                .watch(&self.app.activity, self.app.config.model_response_timeout, conversation.run(call, |_| ()))
+                .await
+            {
                 Ok(outcome) => break outcome,
                 Err(e) if choice.replaces(&pick, &e, agent.step, trace) => last_error = Some(e),
                 Err(e) => return Err(failed(e)),

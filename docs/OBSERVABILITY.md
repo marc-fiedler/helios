@@ -69,7 +69,7 @@ flowchart TD
 | `decision.plan_invalid` | attempt, errors[], raw output |
 | `media.forwarded` / `media.rejected` | kind, encoded_bytes or reason (never the address or data) |
 | `decision.plan_accepted` | complexity, confidence, reasoning, agents (step, role, waits, tools, uncensored, solver_purpose, solver_complexity) |
-| `decision.model_selected` | step, model, reason (`resumed`, `uncensored`, `orchestrator`, `recently_used`, `unused`), solver_purpose, solver_complexity |
+| `decision.model_selected` | step, model, reason (`resumed`, `uncensored`, `orchestrator`, `recently_used`, `best_record`), solver_purpose, solver_complexity |
 | `decision.model_failed_over` | step, model that was given up on, reason (its error) |
 | `decision.tool_granted` / `decision.tool_rejected` | step, tool, reason (`not_mountable: …`) |
 | `agent.state` | step, from → to, cause (`dependency_failed:2`, `timeout`, …) |

@@ -103,7 +103,7 @@ impl Helios {
         if interrupted > 0 {
             tracing::warn!(runs = interrupted, "marked runs of a previous process as interrupted");
         }
-        let activity = orchestrator::activity::ModelActivity::with_history(store.models_last_used().await?);
+        let activity = orchestrator::activity::ModelActivity::with_history(store.model_history().await?);
         Ok(Arc::new(Self {
             config,
             store,
