@@ -17,8 +17,8 @@ Neighbours (all snakeNet.org services, all local in development):
 
 | Service | What Helios uses | How |
 |---|---|---|
-| **Gravity** (`~/Documents/workspace/apps/gravity`, Python) | Agents (system prompt, name), Skills, MCP Tool definitions; verifies the caller's `x-access-key` | gRPC `snakenet.gravity.v1` on `:50051`, metadata `x-snakenet-token` + `x-access-key` |
-| **Singularity** (`~/Documents/workspace/apps/singularity`, Rust) | Chat history per project (one Qdrant collection `helios-project-<project>`), retrieval of earlier context | gRPC `singularity.v1.SingularityService` on `:8421` (`IngestDialog` per turn loop, `Search`) |
+| **Gravity** (`~/Documents/workspace/apps/gravity`, Python) | the caller's identity and entitlements (`Identity.WhoAmI`), Agents (system prompt, name, picture), Skills, MCP Tool definitions; verifies the caller's `x-access-key` | gRPC `snakenet.gravity.v1` on `:50051`, metadata `x-snakenet-token` + `x-access-key` |
+| **Singularity** (`~/Documents/workspace/apps/singularity`, Rust) | Memory per conversation (one Qdrant collection each, named by project + conversation id): identity and turn loops, retrieval of earlier context | gRPC `singularity.v1.SingularityService` on `:8421` (`IngestDialog`, `Search`, `DeleteDialog`, `DeleteProject`) |
 | LLM providers | Hugging Face endpoints, OpenAI Codex CLI, Claude Code CLI, Google AI Studio | HTTP (OpenAI-compatible) or CLI subprocess |
 
 ## Commands
@@ -165,6 +165,11 @@ surface `/v1`, admin surface `/api/v1`) ← `crates/helios-server` (the `helios`
 | 2026-12-06 | Hugging Face `image` agents use `/images/generations` with `{model, prompt, response_format: "b64_json"}` only | that is the request shape Hugging Face picture endpoints expect |
 | 2026-12-06 | After the orchestrator's model and those that answered in the last 10 minutes, candidates are ordered idle before busy, then by success record (successes+1)/(successes+errors+2). Replaces "most recently used ever, then by name" | the user wants the next model picked by availability and reliability |
 | 2026-12-06 | Pictures delivered to the client are stored with the answer (`message_pictures`, cascading on regenerate/edit) and uploaded to Singularity as pictures of that turn, where they are captioned and image-embedded | they reached the client as files outside the message text, so memory never saw them |
+| 2026-12-06 | Projects and conversations are owned by the Gravity user (`Identity.WhoAmI`); owners manage, Gravity admins see everything but change nothing of others (they may delete ownerless legacy projects). Management API under `/v1` with the access key. Replaces global projects named by header and chat ids derived from the first message | requested; Horizon will manage them with the key it chats with; least privilege for admins |
+| 2026-12-06 | One Singularity collection per conversation, named `<project id><conversation id>` (64 hex, Singularity's limit, so no prefix); context is read from the active conversation only. `HELIOS_DEFAULT_PROJECT` and `HELIOS_PROJECT_COLLECTION_PREFIX` removed | requested: memory always refers to the current conversation |
+| 2026-12-06 | Requests without a chat id go to the user's active conversation (created as "First Project" / "First Conversation"); history reconciliation matches from any offset and never wipes what a client does not know | one conversation now receives clients' fresh histories; the old truncate-on-mismatch rule would have deleted it |
+| 2026-12-06 | The project's Agent overrides `model`; a project without one adopts the request's. An orchestrator Agent replaces the orchestrator settings' system prompt, not its model | requested; keeps clients that only know `model` working |
+| 2026-12-06 | Identity memory (`identity` dialog: Agent name, description, system prompt, picture; username) per conversation, replaced via `DeleteDialog` + `IngestDialog` when its fingerprint changes; collection deletions are queued in PostgreSQL and retried | the Agent must know itself and the user; a Singularity outage must neither keep an old picture nor leak a deleted collection |
 
 ## Open items
 
@@ -177,5 +182,8 @@ surface `/v1`, admin surface `/api/v1`) ← `crates/helios-server` (the `helios`
 - Verify against a real Gravity, Singularity, Hugging Face and Google AI Studio account, and the CLI
   auth modes other than `login` (`docs/HOW_TO_TEST.md`).
 - `docs/HELOIS_MASTERPROMPT.md` (the original brief) is referenced but not in the repository.
-- Memory keeps turns that an edit removed, and old whole-chat documents (INTEGRATIONS §3.2): Singularity has no gRPC delete.
-- Gravity's gRPC catalog has no "who am I" call; `user_fp` is a key fingerprint, not a person.
+- Memory keeps turns that an edit removed, until the conversation is deleted.
+- Runs and traces are still grouped by `user_fp` (key fingerprint); projects by Gravity user id.
+- The SPA has no pages for projects (Horizon manages them through `/v1`). A transcript does not return stored answer pictures.
+- Stored messages are redacted but hashed from the original: a client resending a reopened transcript with a redacted user turn makes `reconcile` replace the stored turns from there.
+- `tests/runs.rs` is flaky under load (a run still `synthesizing` when checked); seen before 2026-12-06's changes too.

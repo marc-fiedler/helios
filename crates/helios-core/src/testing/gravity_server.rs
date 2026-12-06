@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use helios_proto::gravity::v1 as pb;
 use pb::agent_catalog_server::{AgentCatalog, AgentCatalogServer};
+use pb::identity_server::{Identity, IdentityServer};
 use pb::mcp_tool_catalog_server::{McpToolCatalog, McpToolCatalogServer};
 use pb::skill_catalog_server::{SkillCatalog, SkillCatalogServer};
 use tokio_stream::wrappers::TcpListenerStream;
@@ -85,6 +86,20 @@ fn page<T>(items: Vec<T>, request: &pb::SearchRequest) -> (Vec<T>, i32) {
 }
 
 #[tonic::async_trait]
+impl Identity for Server {
+    async fn who_am_i(&self, r: Request<pb::WhoAmIRequest>) -> Result<Response<pb::User>, Status> {
+        let user = self.0.identity(&caller(&r)?).await.map_err(status)?;
+        Ok(Response::new(pb::User {
+            id: user.user_id,
+            pseudonym: user.username.clone(),
+            username: user.username,
+            entitlements: user.entitlements,
+            is_admin: user.is_admin,
+        }))
+    }
+}
+
+#[tonic::async_trait]
 impl AgentCatalog for Server {
     async fn search(&self, r: Request<pb::SearchRequest>) -> Result<Response<pb::SearchAgentsResponse>, Status> {
         let found = self.0.list_agents(&caller(&r)?).await.map_err(status)?;
@@ -156,6 +171,7 @@ pub async fn spawn_on(catalog: Arc<FakeCatalog>, address: &str) -> String {
     let server = Server(catalog);
     tokio::spawn(
         tonic::transport::Server::builder()
+            .add_service(IdentityServer::new(server.clone()))
             .add_service(AgentCatalogServer::new(server.clone()))
             .add_service(McpToolCatalogServer::new(server.clone()))
             .add_service(SkillCatalogServer::new(server))

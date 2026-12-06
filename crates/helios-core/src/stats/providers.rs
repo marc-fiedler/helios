@@ -218,6 +218,17 @@ impl Helios {
             }
         });
         let app = self.clone();
+        let stopped = stop.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                tokio::select! {
+                    _ = stopped.cancelled() => break,
+                    _ = tick.tick() => app.purge_collections().await,
+                }
+            }
+        });
+        let app = self.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(app.config.quota_poll);
             loop {

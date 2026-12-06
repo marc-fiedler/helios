@@ -1,7 +1,8 @@
 // Singularity Forge gRPC API, version 1.
 //
 // Retrieval (Search, Find, Traverse) behaves exactly like the REST endpoints of the same name;
-// both call the same server code. IngestDialog stores conversation transcripts.
+// both call the same server code. IngestDialog stores conversation transcripts; DeleteDialog and
+// DeleteProject remove them again.
 //
 // Errors are gRPC statuses: INVALID_ARGUMENT, NOT_FOUND, FAILED_PRECONDITION (conflict),
 // UNAVAILABLE (database or vector store), INTERNAL. The response metadata entry
@@ -23,6 +24,11 @@ service SingularityService {
   rpc Traverse(TraverseRequest) returns (TraverseResponse);
   // Add or update one dialog in the project named by project_id.
   rpc IngestDialog(IngestDialogRequest) returns (IngestDialogResponse);
+  // Delete one dialog, and the pictures it brought that nothing else links to.
+  rpc DeleteDialog(DeleteDialogRequest) returns (DeleteDialogResponse);
+  // Delete a project: its Qdrant collection and everything stored about it. Irreversible.
+  // NOT_FOUND when there is no such project.
+  rpc DeleteProject(DeleteProjectRequest) returns (DeleteProjectResponse);
 }
 
 enum DocumentKind {
@@ -307,3 +313,24 @@ message IngestDialogResponse {
   // picture does not fail the dialog.
   repeated DialogPictureResult pictures = 10;
 }
+
+// ── Deletion ────────────────────────────────────────────────────────────────────
+
+message DeleteDialogRequest {
+  string project_id = 1;
+  // The dialog_id it was ingested with.
+  string dialog_id = 2;
+}
+
+message DeleteDialogResponse {
+  // False when there was no such project or dialog (not an error).
+  bool deleted = 1;
+  // Pictures deleted along with it.
+  uint32 pictures_deleted = 2;
+}
+
+message DeleteProjectRequest {
+  string project_id = 1;
+}
+
+message DeleteProjectResponse {}

@@ -5,6 +5,7 @@
 pub mod calls;
 pub mod chats;
 pub mod dashboard;
+pub mod projects;
 pub mod providers;
 pub mod runs;
 pub mod settings;

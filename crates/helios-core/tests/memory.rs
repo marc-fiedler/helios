@@ -26,6 +26,7 @@ fn dialog(collection: &str, id: &str, user: &str) -> Dialog {
 
 fn query(collection: &str, user: &str) -> MemoryQuery {
     MemoryQuery {
+        pictures: false,
         collection: collection.into(),
         query: "pelicans".into(),
         labels: vec![format!("user:{user}")],

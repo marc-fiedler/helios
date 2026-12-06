@@ -14,16 +14,16 @@ use self::types::{ChatCompletionRequest, ChatHeaders};
 use crate::Helios;
 use crate::auth::Caller;
 use crate::error::{Error, Result};
-use crate::gravity::Agent;
 use crate::orchestrator::settings::RunSettings;
-use crate::projects::{chat_title, derived_chat_id, validate_project};
+use crate::persona::introduce;
+use crate::projects::Workspace;
 use crate::providers::{Role, TokenUsage};
 use crate::runs::context::RunContext;
 use crate::runs::events::RunEvent;
 use crate::runs::execute::Mode;
 use crate::runs::suspend::{Suspended, trailing_tool_results};
 use crate::runs::{RunHandle, RunStatus, RunStream, execute};
-use crate::store::chats::{ChatRow, NewMessage, ProjectRow};
+use crate::store::chats::NewMessage;
 use crate::store::runs::NewRun;
 use crate::trace::Redactor;
 
@@ -35,6 +35,7 @@ pub struct ChatStart {
     pub chat_id: Uuid,
     pub run_id: Uuid,
     pub project: String,
+    pub project_id: Uuid,
     /// The Agent's name, reported as `model`.
     pub model: String,
     pub created: i64,
@@ -56,54 +57,6 @@ impl Helios {
         }
     }
 
-    async fn project(&self, requested: Option<&str>) -> Result<(ProjectRow, bool)> {
-        let name = requested.unwrap_or(&self.config.default_project);
-        let prefix = &self.config.project_collection_prefix;
-        validate_project(name, prefix)?;
-        self.store.ensure_project(name, prefix).await
-    }
-
-    /// An explicit chat must belong to this caller and project; without one the id is derived.
-    async fn resolve_chat(
-        &self,
-        caller: &Caller,
-        project: &ProjectRow,
-        agent: &Agent,
-        request: &NormalizedRequest,
-        redactor: &Redactor,
-    ) -> Result<(ChatRow, bool)> {
-        let not_found = || Error::ChatNotFound("this chat id is not known for your key and project".into());
-        let first = request.first_user_text();
-        let (id, explicit) = match &request.chat_id {
-            Some(id) => (Uuid::parse_str(id).map_err(|_| not_found())?, true),
-            None => (derived_chat_id(&caller.user_fp, &project.name, &agent.meta.id, &first), false),
-        };
-        let mut created = false;
-        if !explicit {
-            created = self
-                .store
-                .insert_chat(&ChatRow {
-                    id,
-                    project_id: project.id,
-                    user_fp: caller.user_fp.clone(),
-                    agent_id: agent.meta.id.clone(),
-                    agent_name: agent.meta.name.clone(),
-                    title: chat_title(&redactor.text(&first)),
-                    created_at: chrono::Utc::now(),
-                    updated_at: chrono::Utc::now(),
-                })
-                .await?;
-        }
-        let chat = self
-            .store
-            .chat(id)
-            .await?
-            .filter(|c| c.user_fp == caller.user_fp && c.project_id == project.id)
-            .ok_or_else(not_found)?;
-        Ok((chat, created))
-    }
-
-    /// Persist the turns of the request that are new to the chat.
     /// The secrets known before a run starts. Everything persisted or traced for it passes this.
     fn redactor(&self, caller: &Caller, settings: &RunSettings) -> Redactor {
         let redactor = Redactor::default();
@@ -149,7 +102,7 @@ impl Helios {
             })
             .collect();
         let incoming: Vec<_> = request.history.iter().map(|m| (m.role, message_hash(m))).collect();
-        let update = reconcile(&stored, &incoming);
+        let update = reconcile(&stored, &incoming, request.chat_id.is_some());
         let new: Vec<NewMessage> = update
             .append
             .iter()
@@ -181,12 +134,21 @@ impl Helios {
         headers: &ChatHeaders,
     ) -> Result<ChatStart> {
         let request = normalize(request, headers)?;
-        // Loading the Agent is also what verifies the access key.
-        let agent = self.agent(&caller, &request.model).await?;
-        let settings = self.run_settings().await?;
-        let (project, project_created) = self.project(request.project.as_deref()).await?;
+        // Asking who the caller is also verifies the access key.
+        let user = self.identity(&caller).await?;
+        let mut settings = self.run_settings().await?;
+        let Workspace { mut project, mut chat, project_created, chat_created } =
+            self.request_workspace(&caller, &user, request.project.as_deref(), request.chat_id.as_deref()).await?;
+        // The project decides who answers; `model` only matters while it has no Agent.
+        let agent = self.project_agent(&caller, &user, &mut project, &request.model).await?;
+        if let Some(prompt) = self.orchestrator_prompt(&caller, &project).await? {
+            settings.system_prompt = prompt;
+        }
+        if chat.agent_id != agent.meta.id || chat.agent_name != agent.meta.name {
+            self.store.set_chat_agent(chat.id, &agent.meta.id, &agent.meta.name).await?;
+            (chat.agent_id, chat.agent_name) = (agent.meta.id.clone(), agent.meta.name.clone());
+        }
         let redactor = self.redactor(&caller, &settings);
-        let (chat, chat_created) = self.resolve_chat(&caller, &project, &agent, &request, &redactor).await?;
 
         // Tool results continue the run that asked for them; anything else is a new run.
         let results = trailing_tool_results(&request);
@@ -276,10 +238,24 @@ impl Helios {
             "gravity.agent_loaded",
             json!({ "agent_id": agent.meta.id, "name": agent.meta.name, "version": agent.meta.version, "cached": agent.cached }),
         );
-        trace.event("project.resolved", json!({ "name": project.name, "created": project_created }));
+        trace.event(
+            "project.resolved",
+            json!({
+                "name": project.name,
+                "id": project.id,
+                "created": project_created,
+                "requested_model": request.model,
+                "orchestrator_agent": project.orchestrator_agent_name,
+            }),
+        );
         trace.event(
             "chat.resolved",
-            json!({ "chat_id": chat.id, "created": chat_created, "derived": request.chat_id.is_none() }),
+            json!({
+                "chat_id": chat.id,
+                "created": chat_created,
+                "active": request.chat_id.is_none(),
+                "collection": chat.collection,
+            }),
         );
 
         // A result nobody received yet comes first, exactly once.
@@ -304,15 +280,18 @@ impl Helios {
             chat_id: chat.id,
             run_id,
             project: project.name.clone(),
+            project_id: project.id,
             model: agent.meta.name.clone(),
             created: chrono::Utc::now().timestamp(),
             request: request.clone(),
             handle: handle.clone(),
         };
+        let agent = introduce(&agent, &user);
         let context = Arc::new(RunContext::new(
             self.clone(),
             handle.clone(),
             caller,
+            user,
             agent,
             project,
             chat,

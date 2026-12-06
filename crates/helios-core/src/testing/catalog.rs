@@ -6,7 +6,7 @@ use async_trait::async_trait;
 
 use crate::auth::Caller;
 use crate::error::{Error, Result};
-use crate::gravity::{Agent, Catalog, ItemKey, ItemMeta, McpTool, Picture, Skill};
+use crate::gravity::{Agent, Catalog, Identity, ItemKey, ItemMeta, McpTool, Picture, Skill};
 
 /// Access keys the fake accepts / treats specially.
 pub const GOOD_KEY: &str = "good-key";
@@ -62,6 +62,18 @@ impl FakeCatalog {
     }
 }
 
+/// Every good key is its own user; a key containing `admin` is an administrator's.
+pub fn identity_of(key: &str) -> Identity {
+    let user_id = key.bytes().fold(0i64, |sum, b| (sum * 31 + i64::from(b)) % 1_000_000_007);
+    let is_admin = key.contains("admin");
+    Identity {
+        user_id,
+        username: if key == GOOD_KEY { "Marie Curie".into() } else { format!("user {user_id}") },
+        entitlements: vec![if is_admin { "admin".into() } else { "article".into() }],
+        is_admin,
+    }
+}
+
 fn matches(meta: &ItemMeta, key: &ItemKey) -> bool {
     match key {
         ItemKey::Id(id) => &meta.id == id,
@@ -75,6 +87,11 @@ fn missing() -> Error {
 
 #[async_trait]
 impl Catalog for FakeCatalog {
+    async fn identity(&self, caller: &Caller) -> Result<Identity> {
+        self.check(caller)?;
+        Ok(identity_of(caller.access_key.expose()))
+    }
+
     async fn get_agent(&self, caller: &Caller, key: &ItemKey) -> Result<Agent> {
         self.check(caller)?;
         self.agents.iter().find(|a| matches(&a.meta, key)).cloned().ok_or_else(missing)

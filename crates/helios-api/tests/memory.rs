@@ -6,10 +6,16 @@ use std::sync::atomic::Ordering;
 
 use axum::http::StatusCode;
 use helios_core::media::{Media, MediaKind};
+use helios_core::memory::Dialog;
 use helios_core::providers::Purpose;
 use helios_core::testing::catalog::{FakeCatalog, GOOD_KEY};
 use helios_core::testing::scripted::{Script, ScriptedProvider, simple_orchestrator, simple_plan, text};
 use serde_json::{Value, json};
+
+/// The uploaded turn loops, without the identity memory every conversation also holds.
+fn turns_stored(app: &common::TestApp) -> Vec<Dialog> {
+    app.memory.dialogs().into_iter().filter(|d| d.dialog_id != "identity").collect()
+}
 
 async fn ask(app: &common::TestApp, key: &str, content: &str) -> Value {
     let body = json!({"model": "Research Assistant", "messages": [{"role": "user", "content": content}]});
@@ -29,9 +35,9 @@ async fn transcripts_are_stored_and_recalled_per_user() {
 
     let first = ask(&app, GOOD_KEY, "the pelicans leave in October").await;
     app.memory_settled().await;
-    let dialogs = app.memory.dialogs();
+    let dialogs = turns_stored(&app);
     assert_eq!(dialogs.len(), 1);
-    assert_eq!(dialogs[0].collection, "helios-project-acme");
+    assert_eq!(dialogs[0].collection.len(), 64, "both ids");
     let chat_id = first["helios"]["chat_id"].as_str().unwrap();
     assert_eq!(dialogs[0].dialog_id, format!("{chat_id}/0"));
     assert_eq!(dialogs[0].previous, None);
@@ -41,10 +47,14 @@ async fn transcripts_are_stored_and_recalled_per_user() {
     let speakers: Vec<&str> = dialogs[0].turns.iter().map(|t| t.speaker.as_str()).collect();
     assert_eq!(speakers, ["user", "Research Assistant"]);
 
-    // A new chat of the same user sees it; another user does not.
+    // A later request of the same conversation that does not resend the turn gets it back; another
+    // user, who has a project of the same name, does not.
     ask(&app, GOOD_KEY, "when do they leave?").await;
     let system = model.calls().last().unwrap().messages[0].plain_text();
-    assert!(system.contains("Earlier in this project") && system.contains("pelicans leave in October"), "{system}");
+    assert!(
+        system.contains("Earlier in this conversation") && system.contains("pelicans leave in October"),
+        "{system}"
+    );
     ask(&app, "good-key-other", "when do they leave?").await;
     let system = model.calls().last().unwrap().messages[0].plain_text();
     assert!(!system.contains("pelicans"), "{system}");
@@ -95,7 +105,7 @@ async fn turns_are_uploaded_one_by_one_with_topics_and_pictures() {
         messages.push(json!({"role": "user", "content": follow_up}));
     }
 
-    let dialogs = app.memory.dialogs();
+    let dialogs = turns_stored(&app);
     assert_eq!(dialogs.len(), 2, "{dialogs:?}");
     assert_eq!(dialogs[0].turns.len(), 2, "one request and one answer");
     assert_eq!(dialogs[1].previous.as_deref(), Some(format!("{chat_id}/0").as_str()));
@@ -127,7 +137,7 @@ async fn a_generated_picture_is_part_of_the_turn() {
     ask(&app, GOOD_KEY, "draw a pelican").await;
     app.memory_settled().await;
 
-    let dialogs = app.memory.dialogs();
+    let dialogs = turns_stored(&app);
     assert_eq!(dialogs.len(), 1, "{dialogs:?}");
     assert_eq!(dialogs[0].turns.len(), 2);
     let pictures = &dialogs[0].pictures;

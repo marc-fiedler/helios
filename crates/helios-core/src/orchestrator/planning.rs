@@ -80,7 +80,7 @@ impl RunContext {
         // CLI providers cannot call Helios's functions: hand them the catalog up front.
         let calls_functions = model.instance.descriptor().capabilities.tool_calls;
         let mut system = self.planning_system(&protocol, memory);
-        let known = self.app.store.known_topics(self.project.id, &self.caller.user_fp).await.unwrap_or_else(|e| {
+        let known = self.app.store.known_topics(self.chat.id).await.unwrap_or_else(|e| {
             tracing::warn!(error = %e, "could not read the earlier topics");
             Vec::new()
         });

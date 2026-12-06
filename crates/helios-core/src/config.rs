@@ -68,8 +68,6 @@ pub struct Config {
     pub gravity_web_url: String,
     pub gravity_cache: Duration,
     pub singularity_grpc_url: String,
-    pub project_collection_prefix: String,
-    pub default_project: String,
     pub memory_hits: usize,
     pub admin_token: Secret,
     pub max_agents: usize,
@@ -119,11 +117,6 @@ impl Config {
             "json" => LogFormat::Json,
             other => return Err(invalid("HELIOS_LOG_FORMAT", other, "pretty | json")),
         };
-        let default_project = env.string("HELIOS_DEFAULT_PROJECT", "default");
-        let project_collection_prefix = env.string("HELIOS_PROJECT_COLLECTION_PREFIX", "helios-project-");
-        if project_collection_prefix.len() >= 64 {
-            return Err(Error::Config("HELIOS_PROJECT_COLLECTION_PREFIX must be shorter than 64 characters".into()));
-        }
         let config = Self {
             bind: SocketAddr::new(host, port),
             database_url: Secret::new(
@@ -136,8 +129,6 @@ impl Config {
             gravity_web_url: env.string("HELIOS_GRAVITY_WEB_URL", "http://localhost:8000"),
             gravity_cache: env.secs("HELIOS_GRAVITY_CACHE_SECS", 60)?,
             singularity_grpc_url: env.string("HELIOS_SINGULARITY_GRPC_URL", "http://localhost:8421"),
-            project_collection_prefix,
-            default_project,
             memory_hits: env.parse("HELIOS_MEMORY_HITS", 5)?,
             admin_token: Secret::new(env.string("HELIOS_ADMIN_TOKEN", "")),
             max_agents: env.positive("HELIOS_MAX_AGENTS", 8)? as usize,
@@ -263,7 +254,6 @@ mod tests {
         assert_eq!(c.max_parallel_agents, 4);
         assert_eq!(c.max_runs_per_user, 3);
         assert_eq!(c.run_timeout, Duration::from_secs(1800));
-        assert_eq!(c.project_collection_prefix, "helios-project-");
         assert_eq!(c.trace_content, TraceContent::Full);
         assert!(!c.mcp_allow_stdio);
         assert!(c.features.openapi && c.features.swagger_ui && c.features.spa && c.features.memory);

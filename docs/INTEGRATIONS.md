@@ -8,7 +8,7 @@ needed, same as Singularity's server):
 
 | Helios path | Source of truth | Package |
 |---|---|---|
-| `proto/gravity/v1/catalog.proto` | `gravity/src/gravity/grpc_api/catalog.proto` (v2.1.0) | `snakenet.gravity.v1` |
+| `proto/gravity/v1/catalog.proto` | `gravity/src/gravity/grpc_api/catalog.proto` (v2.2.0) | `snakenet.gravity.v1` |
 | `proto/singularity/v1/singularity.proto` | `singularity/crates/singularity-grpc/proto/singularity/v1/singularity.proto` | `singularity.v1` |
 
 `scripts/check-protos.sh` diffs the vendored copies against the sibling repositories (when present)
@@ -21,7 +21,8 @@ older vendored copy keeps working — refreshing is needed only to use new field
 
 | Purpose | RPC | When |
 |---|---|---|
-| verify key + load the selected Agent (name, system prompt) | `AgentCatalog.Get({id \| name})` | every chat request (cached per key, §2.3) |
+| verify key; user id, username, entitlements | `Identity.WhoAmI({})` | every chat and project request (cached per key, §2.3) |
+| load the project's Agent and orchestrator Agent (name, system prompt, picture) | `AgentCatalog.Get({id \| name})` | every chat request (cached) |
 | list Agents as models | `AgentCatalog.Search({query: ""})` | `GET /v1/models` |
 | planner tool `helios_discover_mcp_tools` | `McpToolCatalog.Discover({query, page_size})` | planning |
 | planner tool `helios_get_mcp_tool`, plan validation, worker mounting | `McpToolCatalog.Get({name})` | planning + execution |
@@ -83,10 +84,10 @@ Deadline per call: 5 s (`Get`), 10 s (`Search`/`Discover`).
 
 ### 3.1 Collections
 
-Project `acme` → Singularity project/collection `helios-project-acme`. Singularity names allow
-`A-Za-z0-9_-`, 1–64 chars, case-insensitive, so Helios project names are limited to 49 chars
-(64 − len(`helios-project-`)) with the same alphabet. The collection is created by Singularity on the
-first `IngestDialog`.
+Every conversation has its own Singularity collection, named after the project id and the
+conversation id ([PROJECTS.md](PROJECTS.md) §4). Singularity creates it on the first `IngestDialog`;
+`DeleteProject` removes it with the conversation, and `DeleteDialog` replaces the identity memory.
+Both need a Singularity that has these calls (2026-12-06 or later), Gravity one with `Identity`.
 
 ### 3.2 Writing chat history — `IngestDialog`
 
@@ -114,7 +115,7 @@ sequenceDiagram
 - `dialog_id` = `<chat_id>/<seq of the user message>`; a regenerated or edited turn overwrites it.
 - **Sequence:** `previous_dialog_id` = the loop before it in the chat (Singularity `previous` link).
 - **Topics:** the planner returns `topics` (≤ 3) in the plan and is told the user's earlier ones so it
-  reuses them. Singularity connects turns sharing a topic (`topic` link), across chats of the project;
+  reuses them. Singularity connects turns sharing a topic (`topic` link), within the conversation's collection;
   `topic_scope` = `user_fp`, so users are never connected. Control turns have no plan, so no topics.
 - **Pictures:** `data:image/…;base64` pictures — content parts of the request, embedded in an
   answer (`![alt](data:…)`), or handed to the client as `images` (CHAT_API §5.1; kept in
@@ -127,20 +128,23 @@ sequenceDiagram
   `user:<user_fp>`, `chat:<chat_id>`; Singularity adds `topic:<name>`.
 - `external_id` = `helios:chat:<chat_id>:turn:<seq>`.
 - Internal worker traffic is **not** ingested (it lives in traces).
-- Limits: turns removed by an edit that are not overwritten later stay in Singularity (the gRPC API
-  has no delete). Chats stored before 2026-12-05 keep their old whole-transcript document
+- Limits: turns removed by an edit that are not overwritten later stay in Singularity (Helios does not
+  delete them individually). Chats stored before 2026-12-05 keep their old whole-transcript document
   (`dialog:<chat_id>`) next to the new per-turn ones.
 
 ### 3.3 Reading context — `Search`
 
-Before planning: `Search{query: last user message, projects: [collection], kinds: [DIALOG],
-labels: ["user:<user_fp>"], limit: 4 × HELIOS_MEMORY_HITS, max 50}`; hits from the current chat
-(`source_key = dialog:<chat_id>/…`) are dropped, the rest (≤ `HELIOS_MEMORY_HITS`) become "Earlier in
-this project" snippets with title and date. The `user:` label keeps one user's chats out of another
-user's context inside a shared project.
+Before planning, in the active conversation's collection only:
 
-Turned off by `HELIOS_FEATURE_MEMORY=false` or `HELIOS_MEMORY_HITS=0`. Singularity being down never
-fails a chat: the search is skipped (traced), the ingest is retried later.
+1. the identity memory is stored if it is missing or outdated ([PROJECTS.md](PROJECTS.md) §4);
+2. when the Agent has a picture, `Search{kinds: [IMAGE], labels: ["helios-identity"], limit: 1}`
+   returns Singularity's caption of it;
+3. `Search{query: last user message, kinds: [DIALOG], labels: ["chat:<id>"],
+   limit: 4 × HELIOS_MEMORY_HITS, max 50}`; turns whose request the client resent are dropped, the
+   rest (≤ `HELIOS_MEMORY_HITS`) become "Earlier in this conversation" snippets.
+
+Turned off by `HELIOS_FEATURE_MEMORY=false` (`HELIOS_MEMORY_HITS=0` stops only step 3). Singularity
+being down never fails a chat: the step is skipped (traced) and writing is retried later.
 
 ## 4. MCP servers from Gravity
 

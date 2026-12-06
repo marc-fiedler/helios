@@ -13,6 +13,7 @@ use crate::memory::{Dialog, IngestReport, Memory, MemoryError, MemoryHit, Memory
 #[derive(Default)]
 pub struct FakeMemory {
     dialogs: Mutex<Vec<Dialog>>,
+    deleted: Mutex<Vec<String>>,
     /// When set, every call fails as if Singularity were down.
     pub down: std::sync::atomic::AtomicBool,
 }
@@ -20,6 +21,11 @@ pub struct FakeMemory {
 impl FakeMemory {
     pub fn dialogs(&self) -> Vec<Dialog> {
         self.dialogs.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The collections that were deleted.
+    pub fn deleted_collections(&self) -> Vec<String> {
+        self.deleted.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn check(&self) -> Result<(), MemoryError> {
@@ -42,21 +48,54 @@ impl Memory for FakeMemory {
         Ok(IngestReport { status, chunks: dialog.turns.len() as u32, picture_errors: Vec::new() })
     }
 
-    /// Every dialog of the collection carrying all labels, regardless of the query.
+    /// Every dialog (or picture) of the collection carrying all labels, regardless of the query.
+    /// A picture's "caption" is its name and bytes.
     async fn search(&self, query: &MemoryQuery) -> Result<Vec<MemoryHit>, MemoryError> {
         self.check()?;
-        Ok(self
+        let found = self
             .dialogs()
             .into_iter()
-            .filter(|d| d.collection == query.collection && query.labels.iter().all(|l| d.labels.contains(l)))
-            .take(query.limit as usize)
-            .map(|d| MemoryHit {
-                title: d.title,
-                text: d.turns.iter().map(|t| format!("{}: {}", t.speaker, t.content)).collect::<Vec<_>>().join("\n"),
-                source_key: format!("dialog:{}", d.dialog_id),
-                score: 1.0,
-            })
-            .collect())
+            .filter(|d| d.collection == query.collection && query.labels.iter().all(|l| d.labels.contains(l)));
+        let hits: Vec<MemoryHit> = if query.pictures {
+            found
+                .flat_map(|d| d.pictures)
+                .map(|p| MemoryHit {
+                    text: format!("{} ({})", p.name, String::from_utf8_lossy(&p.data)),
+                    title: p.name,
+                    source_key: "path:picture".into(),
+                    score: 1.0,
+                })
+                .collect()
+        } else {
+            found
+                .map(|d| MemoryHit {
+                    title: d.title,
+                    text: d
+                        .turns
+                        .iter()
+                        .map(|t| format!("{}: {}", t.speaker, t.content))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    source_key: format!("dialog:{}", d.dialog_id),
+                    score: 1.0,
+                })
+                .collect()
+        };
+        Ok(hits.into_iter().take(query.limit as usize).collect())
+    }
+
+    async fn delete_dialog(&self, collection: &str, dialog_id: &str) -> Result<(), MemoryError> {
+        self.check()?;
+        let mut dialogs = self.dialogs.lock().unwrap_or_else(|e| e.into_inner());
+        dialogs.retain(|d| !(d.collection == collection && d.dialog_id == dialog_id));
+        Ok(())
+    }
+
+    async fn delete_collection(&self, collection: &str) -> Result<(), MemoryError> {
+        self.check()?;
+        self.dialogs.lock().unwrap_or_else(|e| e.into_inner()).retain(|d| d.collection != collection);
+        self.deleted.lock().unwrap_or_else(|e| e.into_inner()).push(collection.to_string());
+        Ok(())
     }
 
     async fn reachable(&self) -> bool {
@@ -73,6 +112,7 @@ impl SingularityService for Server {
         let mut hits = Vec::new();
         for project in &r.projects {
             let query = MemoryQuery {
+                pictures: r.kinds == [pb::DocumentKind::Image as i32],
                 collection: project.clone(),
                 query: r.query.clone(),
                 labels: r.labels.clone(),
@@ -97,6 +137,24 @@ impl SingularityService for Server {
 
     async fn traverse(&self, _: Request<pb::TraverseRequest>) -> Result<Response<pb::TraverseResponse>, Status> {
         Err(Status::unimplemented("not faked"))
+    }
+
+    async fn delete_dialog(
+        &self,
+        r: Request<pb::DeleteDialogRequest>,
+    ) -> Result<Response<pb::DeleteDialogResponse>, Status> {
+        let r = r.into_inner();
+        self.0.delete_dialog(&r.project_id, &r.dialog_id).await.map_err(|e| Status::unavailable(e.message))?;
+        Ok(Response::new(pb::DeleteDialogResponse { deleted: true, pictures_deleted: 0 }))
+    }
+
+    async fn delete_project(
+        &self,
+        r: Request<pb::DeleteProjectRequest>,
+    ) -> Result<Response<pb::DeleteProjectResponse>, Status> {
+        let id = r.into_inner().project_id;
+        self.0.delete_collection(&id).await.map_err(|e| Status::unavailable(e.message))?;
+        Ok(Response::new(pb::DeleteProjectResponse {}))
     }
 
     async fn ingest_dialog(

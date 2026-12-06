@@ -9,11 +9,13 @@ pub mod config;
 pub mod crypto;
 pub mod error;
 pub mod gravity;
+mod locks;
 pub mod mcp;
 pub mod media;
 pub mod memory;
 pub mod models;
 pub mod orchestrator;
+pub mod persona;
 pub mod projects;
 pub mod providers;
 mod retention;
@@ -80,6 +82,10 @@ pub struct Helios {
     pub(crate) memory: Arc<dyn memory::Memory>,
     pub(crate) memory_writer: memory::MemoryWriter,
     pub(crate) secret_resolver: Arc<dyn mcp::secrets::SecretResolver>,
+    /// Held while a conversation's memory is written or the conversation is deleted.
+    pub(crate) chat_locks: locks::Locks<uuid::Uuid>,
+    /// Held while a user's projects or active conversation are resolved or removed.
+    pub(crate) user_locks: locks::Locks<i64>,
 }
 
 impl Helios {
@@ -117,6 +123,8 @@ impl Helios {
             memory,
             memory_writer,
             secret_resolver,
+            chat_locks: Default::default(),
+            user_locks: Default::default(),
         }))
     }
 

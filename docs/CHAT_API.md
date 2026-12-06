@@ -25,11 +25,12 @@ Helios speaks the **OpenAI Chat Completions** protocol. Any client that works ag
 | `x-access-key` | yes (or `Authorization`) | Gravity API Access Key with the **gRPC** purpose. Forwarded to Gravity, which verifies it. Never stored; Helios keeps only an HMAC fingerprint |
 | `Authorization: Bearer <key>` | alternative | Used when `x-access-key` is absent (most OpenAI SDKs only set this header) |
 | `x-snakenet-token` | no | The caller's Gravity shared token. When sent, it is used for Gravity instead of `HELIOS_SNAKENET_TOKEN`; Gravity decides whether it is valid (401 `invalid_access_key`). Never stored or logged |
-| `x-helios-project` | no | Project name (`A-Za-z0-9_-`, ≤ 49 chars, case-insensitive). Default: `HELIOS_DEFAULT_PROJECT` |
-| `x-helios-chat-id` | no | Continue a specific chat (UUID returned earlier). Default: derived, see §5 |
+| `x-helios-project` | no | A project of yours by id or name; a new name creates it. Default: the active conversation ([PROJECTS.md](PROJECTS.md) §2) |
+| `x-helios-chat-id` | no | Continue a specific conversation of yours. Default: the active one |
 | `x-helios-wait` | no | Non-streaming only: `sync` (default) or `async`, see §6 |
 
-Response headers on every chat call: `x-helios-chat-id`, `x-helios-run-id`, `x-helios-project`.
+Response headers on every chat call: `x-helios-chat-id`, `x-helios-run-id`, `x-helios-project`,
+`x-helios-project-id` (the name header is omitted for names that are not ASCII).
 
 Body alternatives for clients that cannot set headers: `metadata.helios_project`,
 `metadata.helios_chat_id`, `metadata.helios_wait` (OpenAI's `metadata` map is passed through).
@@ -95,7 +96,7 @@ Unknown fields are ignored (OpenAI clients add new fields over time).
   ],
   "usage": { "prompt_tokens": 5120, "completion_tokens": 812, "total_tokens": 5932 },
   "helios": {
-    "chat_id": "…", "run_id": "…", "project": "acme",
+    "chat_id": "…", "run_id": "…", "project": "acme", "project_id": "…",
     "complexity": "COMPLEX", "status": "completed",
     "usage_breakdown": { "plan": {…}, "workers": {…}, "synthesis": {…} }
   }
@@ -165,31 +166,18 @@ or returned early (`running`) carries no files made later. Pictures from Hugging
 from `/images/generations`; other models are called through chat completions (or their CLI), so
 one that generates solely through another API (speech or video endpoints) is not reached.
 
-## 5. Projects and chats
+## 5. Projects and conversations
 
-```mermaid
-flowchart TD
-    req["request"] --> p{"x-helios-project /<br/>metadata.helios_project?"}
-    p -- yes --> pn["normalise + validate name"]
-    p -- no --> pd["HELIOS_DEFAULT_PROJECT"]
-    pn --> proj["get-or-create project<br/>collection = helios-project-&lt;name&gt;"]
-    pd --> proj
-    proj --> c{"x-helios-chat-id?"}
-    c -- yes --> cl["load chat<br/>must belong to project + user_fp"]
-    c -- no --> cd["chat_id = UUIDv5(user_fp, project, agent,<br/>first user message)"]
-    cl --> chat["chat"]
-    cd --> chat
-```
+Every request lands in a conversation of a project, which the user owns and can manage under
+`/v1/projects` and `/v1/conversations`: see [PROJECTS.md](PROJECTS.md). The project's Agent answers,
+whatever `model` says, once one is assigned.
 
-The OpenAI protocol is stateless: clients resend the whole history every time. Deriving the chat id
-from the **first** user message keeps one id for the whole conversation without client support.
-Two conversations that start with the identical first message from the same key and agent merge —
-clients that care send `x-helios-chat-id`.
-
-Helios stores the turns it has not seen yet (matched by position + content hash) and pushes the
-visible transcript to Singularity after each completed turn. The stored tail is dropped only when
-the client regenerated (sent a shorter history) or edited a user turn; any other difference —
-typically a long run's answer that landed after a status question — keeps what is stored.
+The OpenAI protocol is stateless: clients resend the whole history every time. Because one
+conversation receives everything a user sends without a chat id, Helios matches the history by
+content hash from where it starts in the stored transcript and appends the turns it has not seen.
+Stored turns are only dropped when the client regenerated (sent a shorter history) or edited a user
+turn; a client that sends no chat id and no assistant turn only ever appends. A client that wants a
+fresh conversation creates one (`POST /v1/projects/{id}/conversations`).
 
 ## 6. Long-running tasks
 
@@ -253,8 +241,8 @@ OpenAI error shape on `/v1`:
 | 400 | `invalid_request` / `unsupported_parameter` / `invalid_project` | malformed body, unsupported field, bad project name |
 | 401 | `invalid_access_key` | missing key, or Gravity says `UNAUTHENTICATED` |
 | 403 | `permission_denied` | Gravity `PERMISSION_DENIED` (user has no entitlements) |
-| 404 | `model_not_found` / `chat_not_found` | Agent not visible; chat id unknown for this key |
-| 409 | `run_conflict` | tool results for a run that is not waiting for them |
+| 404 | `model_not_found` / `chat_not_found` / `not_found` | Agent not visible (also the project's); conversation or project not yours |
+| 409 | `run_conflict` / `conflict` | tool results for a run that is not waiting for them; the project's orchestrator Agent is gone |
 | 429 | `rate_limited` | provider quota or credits exhausted, or the caller has `HELIOS_MAX_RUNS_PER_USER` runs working |
 | 502 | `upstream_error` / `invalid_plan` | provider/Gravity/MCP failure after retries; no valid plan after repair |
 | 503 | `not_configured` / `no_uncensored_model` | no orchestrator model saved yet, or shutting down; the plan needs an uncensored model and no unsuspended model is marked uncensored |

@@ -98,6 +98,23 @@ ask() { # content, stream, [extra json]
     '{model:$m, messages:[{role:"user",content:$c}], stream:$s} + $x'
 }
 
+echo "• projects and conversations"
+v1() { # method path [json]
+  curl -sS -X "$1" "$server$2" -H "x-access-key: $key" -H 'content-type: application/json' ${3:+-d "$3"}
+}
+check "the user has a name and an active conversation" '(.user.username | length > 0) and .conversation.active' "$(v1 GET /v1/session)"
+r=$(v1 POST /v1/projects "$(jq -nc --arg n "smoke-$RANDOM$RANDOM" --arg a "$agent" '{name:$n, agent:$a}')")
+check "a project is created with its Agent" '(.agent.id | length > 0) and .orchestrator_agent == null' "$r"
+smoke_project=$(jq -r .id <<<"$r")
+r=$(v1 POST "/v1/projects/$smoke_project/conversations" '{"name":"smoke"}')
+check "a conversation has its own collection and is active" '(.collection | length == 64) and .active' "$r"
+smoke_conversation=$(jq -r .id <<<"$r")
+check "projects are listed" "any(.[]; .id == \"$smoke_project\" and .active)" "$(v1 GET /v1/projects)"
+for path in "conversations/$smoke_conversation" "projects/$smoke_project"; do
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE "$server/v1/$path" -H "x-access-key: $key")
+  check "DELETE /v1/${path%%/*} answers 204" '. == 204' "$code"
+done
+
 echo "• chat"
 check "Agents are listed as models" '.object == "list" and (.data | length) > 0' "$models"
 check "missing key is refused" '.error.code == "invalid_access_key"' "$(curl -sS "$server/v1/models")"

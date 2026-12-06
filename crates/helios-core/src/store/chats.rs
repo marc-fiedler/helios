@@ -1,4 +1,4 @@
-//! Projects, chats and the visible transcript.
+//! Chats (conversations) and the visible transcript.
 
 use std::collections::HashMap;
 
@@ -9,14 +9,8 @@ use sqlx::types::Json;
 use uuid::Uuid;
 
 use super::Store;
+use super::projects::chat_sql;
 use crate::error::Result;
-
-#[derive(Debug, Clone, FromRow)]
-pub struct ProjectRow {
-    pub id: Uuid,
-    pub name: String,
-    pub collection: String,
-}
 
 #[derive(Debug, Clone, FromRow)]
 pub struct ChatRow {
@@ -26,6 +20,10 @@ pub struct ChatRow {
     pub agent_id: String,
     pub agent_name: String,
     pub title: String,
+    /// The Singularity collection of this conversation.
+    pub collection: String,
+    /// What the identity memory in that collection was built from.
+    pub persona_hash: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -61,48 +59,14 @@ pub struct NewMessage {
 }
 
 impl Store {
-    /// Get or create a project; names are case-insensitive and keep their first spelling.
-    /// The flag says whether it was created.
-    pub async fn ensure_project(&self, name: &str, prefix: &str) -> Result<(ProjectRow, bool)> {
-        let created = sqlx::query(
-            "INSERT INTO projects (id, name, collection) VALUES ($1, $2, $3) ON CONFLICT (lower(name)) DO NOTHING",
-        )
-        .bind(Uuid::new_v4())
-        .bind(name)
-        .bind(format!("{prefix}{name}"))
-        .execute(self.pool())
-        .await?
-        .rows_affected()
-            > 0;
-        let row = sqlx::query_as("SELECT id, name, collection FROM projects WHERE lower(name) = lower($1)")
-            .bind(name)
-            .fetch_one(self.pool())
-            .await?;
-        Ok((row, created))
-    }
-
-    pub async fn project(&self, id: Uuid) -> Result<Option<ProjectRow>> {
-        Ok(sqlx::query_as("SELECT id, name, collection FROM projects WHERE id = $1")
-            .bind(id)
-            .fetch_optional(self.pool())
-            .await?)
-    }
-
     pub async fn chat(&self, id: Uuid) -> Result<Option<ChatRow>> {
-        Ok(sqlx::query_as(
-            "SELECT id, project_id, user_fp, agent_id, agent_name, title, created_at, updated_at \
-             FROM chats WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(self.pool())
-        .await?)
+        Ok(sqlx::query_as(chat_sql!("WHERE id = $1")).bind(id).fetch_optional(self.pool()).await?)
     }
 
-    /// Insert the chat unless it exists; the flag says whether it was created.
-    pub async fn insert_chat(&self, c: &ChatRow) -> Result<bool> {
-        Ok(sqlx::query(
-            "INSERT INTO chats (id, project_id, user_fp, agent_id, agent_name, title) VALUES ($1, $2, $3, $4, $5, $6) \
-             ON CONFLICT (id) DO NOTHING",
+    pub async fn insert_chat(&self, c: &ChatRow) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO chats (id, project_id, user_fp, agent_id, agent_name, title, collection) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(c.id)
         .bind(c.project_id)
@@ -110,10 +74,10 @@ impl Store {
         .bind(&c.agent_id)
         .bind(&c.agent_name)
         .bind(&c.title)
+        .bind(&c.collection)
         .execute(self.pool())
-        .await?
-        .rows_affected()
-            > 0)
+        .await?;
+        Ok(())
     }
 
     /// Remember that the answer of `run_id` has not reached the client yet.
@@ -236,17 +200,25 @@ impl Store {
         Ok(())
     }
 
-    /// Topics of this user's earlier turns in the project, most recently used first.
-    pub async fn known_topics(&self, project_id: Uuid, user_fp: &str) -> Result<Vec<String>> {
+    /// Topics of the conversation's earlier turns, most recently used first.
+    pub async fn known_topics(&self, chat_id: Uuid) -> Result<Vec<String>> {
         Ok(sqlx::query_scalar(
             "SELECT t.topic FROM runs r, jsonb_array_elements_text(r.plan -> 'topics') AS t(topic) \
-             WHERE r.project_id = $1 AND r.user_fp = $2 AND jsonb_typeof(r.plan -> 'topics') = 'array' \
+             WHERE r.chat_id = $1 AND jsonb_typeof(r.plan -> 'topics') = 'array' \
              GROUP BY t.topic ORDER BY max(r.started_at) DESC, t.topic LIMIT 40",
         )
-        .bind(project_id)
-        .bind(user_fp)
+        .bind(chat_id)
         .fetch_all(self.pool())
         .await?)
+    }
+
+    /// The Agent that answered each run of the chat: a project's Agent can change over time.
+    pub async fn run_agent_names(&self, chat_id: Uuid) -> Result<HashMap<Uuid, String>> {
+        let rows: Vec<(Uuid, String)> = sqlx::query_as("SELECT id, agent_name FROM runs WHERE chat_id = $1")
+            .bind(chat_id)
+            .fetch_all(self.pool())
+            .await?;
+        Ok(rows.into_iter().collect())
     }
 
     /// The topics each planned run of the chat was about.

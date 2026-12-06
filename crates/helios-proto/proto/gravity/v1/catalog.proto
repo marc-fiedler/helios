@@ -9,15 +9,21 @@
 // @ai-rules:
 //   - Never renumber or reuse field numbers; clients are generated from this file.
 //   - Read-only: no mutating RPCs.
-// @version: 2.1.0
+// @version: 2.2.0
 // @author: Marc Fiedler <marc@snakenet.org>
-// @date: 2026-12-04
+// @date: 2026-12-06
 
 syntax = "proto3";
 
 package snakenet.gravity.v1;
 
 import "google/protobuf/timestamp.proto";
+
+// Who the `x-access-key` belongs to, so an application can scope data per user.
+service Identity {
+  // The key's user with their current entitlements.
+  rpc WhoAmI(WhoAmIRequest) returns (User);
+}
 
 service SkillCatalog {
   // Full-text search plus partial name match. An empty query lists everything. `body` is left empty.
@@ -45,6 +51,16 @@ service AgentCatalog {
   rpc Discover(SearchRequest) returns (SearchAgentsResponse);
   // One Agent with its full system prompt.
   rpc Get(GetRequest) returns (Agent);
+}
+
+message WhoAmIRequest {}
+
+message User {
+  int64 id = 1;           // stable Gravity user id
+  string username = 2;
+  string pseudonym = 3;
+  repeated string entitlements = 4;
+  bool is_admin = 5;
 }
 
 message SearchRequest {

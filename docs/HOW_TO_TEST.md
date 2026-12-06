@@ -56,6 +56,11 @@ Each is skipped unless its variables are set (add `--nocapture` to see "skipped"
 | Claude Code CLI (uses its login) | `HELIOS_TEST_CLAUDE_BIN`, optional `HELIOS_TEST_CLAUDE_MODEL` |
 | Codex CLI (uses its login) | `HELIOS_TEST_CODEX_BIN`, optional `HELIOS_TEST_CODEX_MODEL` |
 
+## Upgrading a running stack
+
+Projects need the newer neighbours: restart **Gravity** (gRPC `Identity`) and **Singularity** (gRPC
+`DeleteDialog`, `DeleteProject`) before Helios. Against an older Gravity every chat answers 502.
+
 ## Smoke test
 
 Against a running server (the dev stack, or a real one with `SMOKE_ACCESS_KEY` and `SMOKE_AGENT`):

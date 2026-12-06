@@ -127,6 +127,7 @@ pub(crate) fn completion_of(
             chat_id: start.chat_id,
             run_id: start.run_id,
             project: start.project.clone(),
+            project_id: start.project_id,
             complexity: summary.complexity,
             status: summary.status,
             usage_breakdown: summary.usage,

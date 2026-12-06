@@ -6,7 +6,7 @@
 //! pictures are ingested through Singularity's picture pipeline. Reading: earlier turns of the same
 //! user in the project become context snippets. Neither ever fails a chat.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,7 @@ use tonic::transport::{Channel, Endpoint};
 use uuid::Uuid;
 
 use crate::Helios;
+use crate::chat::request::message_hash;
 use crate::error::{Error, Result};
 use crate::providers::content_text;
 use crate::runs::context::RunContext;
@@ -36,6 +37,7 @@ const MAX_PICTURES: usize = 32;
 const MAX_PICTURE_BYTES: usize = 120 * 1024 * 1024;
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 const INGEST_TIMEOUT: Duration = Duration::from_secs(120);
+const DELETE_TIMEOUT: Duration = Duration::from_secs(30);
 const SNIPPET_CHARS: usize = 1_500;
 const TOOL_NOTE_CHARS: usize = 2_000;
 const TITLE_CHARS: usize = 80;
@@ -113,6 +115,8 @@ pub struct MemoryQuery {
     pub query: String,
     pub labels: Vec<String>,
     pub limit: u32,
+    /// Search the captions of pictures instead of dialogs.
+    pub pictures: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -137,6 +141,10 @@ pub trait Memory: Send + Sync {
     /// Add or replace one conversation.
     async fn ingest_dialog(&self, dialog: &Dialog) -> Result<IngestReport, MemoryError>;
     async fn search(&self, query: &MemoryQuery) -> Result<Vec<MemoryHit>, MemoryError>;
+    /// Remove one dialog and the pictures only it uses. Fine when there is none.
+    async fn delete_dialog(&self, collection: &str, dialog_id: &str) -> Result<(), MemoryError>;
+    /// Remove a whole collection. Fine when there is none.
+    async fn delete_collection(&self, collection: &str) -> Result<(), MemoryError>;
     async fn reachable(&self) -> bool;
 }
 
@@ -219,7 +227,7 @@ impl Memory for GrpcMemory {
         let mut request = tonic::Request::new(pb::SearchRequest {
             query: query.query.clone(),
             projects: vec![query.collection.clone()],
-            kinds: vec![pb::DocumentKind::Dialog as i32],
+            kinds: vec![if query.pictures { pb::DocumentKind::Image } else { pb::DocumentKind::Dialog } as i32],
             labels: query.labels.clone(),
             limit: query.limit.min(50),
             include_related: Some(false),
@@ -239,12 +247,32 @@ impl Memory for GrpcMemory {
         }
     }
 
+    async fn delete_dialog(&self, collection: &str, dialog_id: &str) -> Result<(), MemoryError> {
+        let mut request = tonic::Request::new(pb::DeleteDialogRequest {
+            project_id: collection.to_string(),
+            dialog_id: dialog_id.to_string(),
+        });
+        request.set_timeout(DELETE_TIMEOUT);
+        self.client().delete_dialog(request).await.map_err(memory_error)?;
+        Ok(())
+    }
+
+    async fn delete_collection(&self, collection: &str) -> Result<(), MemoryError> {
+        let mut request = tonic::Request::new(pb::DeleteProjectRequest { project_id: collection.to_string() });
+        request.set_timeout(DELETE_TIMEOUT);
+        match self.client().delete_project(request).await {
+            Ok(_) => Ok(()),
+            Err(status) if status.code() == Code::NotFound => Ok(()),
+            Err(status) => Err(memory_error(status)),
+        }
+    }
+
     async fn reachable(&self) -> bool {
         tokio::time::timeout(Duration::from_secs(2), self.endpoint.connect()).await.is_ok_and(|r| r.is_ok())
     }
 }
 
-fn slug(name: &str) -> String {
+pub(crate) fn slug(name: &str) -> String {
     let mut slug = String::new();
     for c in name.to_lowercase().chars() {
         if c.is_alphanumeric() {
@@ -423,22 +451,25 @@ pub fn turn_loops(messages: &[MessageRow]) -> Vec<TurnLoop<'_>> {
 }
 
 /// The finished loops of a chat as dialogs, oldest first, each pointing at the one before it.
+/// `speakers` names the Agent that answered each run, when it differs from the chat's current one.
 pub fn loop_dialogs(
     chat: &ChatRow,
     collection: &str,
     messages: &[MessageRow],
     topics: &HashMap<Uuid, Vec<String>>,
+    speakers: &HashMap<Uuid, String>,
     shown: &Shown,
 ) -> Vec<(i32, Dialog)> {
     let mut dialogs: Vec<(i32, Dialog)> = Vec::new();
     for turn_loop in turn_loops(messages).iter().filter(|l| l.complete(shown)) {
-        let (turns, pictures) = transcript(turn_loop.messages.iter().copied(), &chat.agent_name, shown);
+        let run = turn_loop.messages.last().and_then(|m| m.run_id);
+        let agent_name = run.and_then(|id| speakers.get(&id)).unwrap_or(&chat.agent_name);
+        let (turns, pictures) = transcript(turn_loop.messages.iter().copied(), agent_name, shown);
         let Some(request) = turns.first() else { continue };
         let first_line = request.content.lines().next().unwrap_or_default();
         let dialog_id = format!("{}/{}", chat.id, turn_loop.seq);
-        let mut labels = dialog_labels(&chat.agent_name, &chat.user_fp);
-        labels.push(format!("chat:{}", chat.id));
-        let run = turn_loop.messages.last().and_then(|m| m.run_id);
+        let mut labels = dialog_labels(agent_name, &chat.user_fp);
+        labels.push(chat_label(chat.id));
         dialogs.push((
             turn_loop.seq,
             Dialog {
@@ -458,23 +489,27 @@ pub fn loop_dialogs(
     dialogs
 }
 
-/// The chat a dialog of Helios belongs to (`dialog:<chat id>/<turn>`).
-fn chat_of(source_key: &str) -> Option<Uuid> {
-    let id = source_key.strip_prefix("dialog:")?;
-    Uuid::parse_str(id.split('/').next()?).ok()
+/// The position of the turn loop behind a hit of this chat (`dialog:<chat id>/<seq>`).
+fn turn_of(chat_id: Uuid, source_key: &str) -> Option<i32> {
+    let (chat, seq) = source_key.strip_prefix("dialog:")?.split_once('/')?;
+    (Uuid::parse_str(chat).ok()? == chat_id).then(|| seq.parse().ok())?
+}
+
+pub(crate) fn chat_label(chat_id: Uuid) -> String {
+    format!("chat:{chat_id}")
 }
 
 pub fn dialog_labels(agent_name: &str, user_fp: &str) -> Vec<String> {
     vec!["helios".into(), format!("agent:{}", slug(agent_name)), format!("user:{user_fp}")]
 }
 
-/// "Earlier in this project" for a prompt; `None` without snippets.
+/// "Earlier in this conversation" for a prompt; `None` without snippets.
 pub fn context_block(snippets: &[Snippet]) -> Option<String> {
     if snippets.is_empty() {
         return None;
     }
     let mut block = String::from(
-        "## Earlier in this project\nExcerpts of previous conversations with this user. Use them only when relevant.\n",
+        "## Earlier in this conversation\nExcerpts from this conversation's memory. Use them only when relevant.\n",
     );
     for s in snippets {
         let date = s.date.map(|d| format!(" ({})", d.format("%Y-%m-%d"))).unwrap_or_default();
@@ -630,14 +665,16 @@ impl Helios {
     async fn upload_transcript(&self, chat_id: Uuid) -> Result<IngestReport, MemoryError> {
         let local = |e: Error| MemoryError { transient: matches!(e, Error::Database(_)), message: e.to_string() };
         let gone = || MemoryError { transient: false, message: "the chat no longer exists".into() };
+        // A deletion must not be overtaken by an upload that creates the collection again.
+        let _lock = self.chat_locks.lock(chat_id).await;
         let chat = self.store.chat(chat_id).await.map_err(local)?.ok_or_else(gone)?;
-        let project = self.store.project(chat.project_id).await.map_err(local)?.ok_or_else(gone)?;
         let messages = self.store.messages(chat_id).await.map_err(local)?;
         let topics = self.store.run_topics(chat_id).await.map_err(local)?;
+        let speakers = self.store.run_agent_names(chat_id).await.map_err(local)?;
         let shown = self.store.message_pictures(chat_id).await.map_err(local)?;
         let uploaded = self.store.memory_turns(chat_id).await.map_err(local)?;
         let mut report = IngestReport { status: "unchanged", chunks: 0, picture_errors: Vec::new() };
-        for (seq, dialog) in loop_dialogs(&chat, &project.collection, &messages, &topics, &shown) {
+        for (seq, dialog) in loop_dialogs(&chat, &chat.collection, &messages, &topics, &speakers, &shown) {
             let fingerprint = dialog.fingerprint();
             if uploaded.get(&seq) == Some(&fingerprint) {
                 continue;
@@ -655,53 +692,65 @@ impl Helios {
 }
 
 impl RunContext {
-    /// Snippets of this user's earlier conversations in the project. Never fails the run.
+    /// Context from the active conversation's own memory: what the Agent looks like and the earlier
+    /// turns the client did not send. Never fails the run.
     pub async fn recall(&self) -> Vec<Snippet> {
         let config = &self.app.config;
-        let query = self.request.last_user_text();
-        if !config.features.memory || config.memory_hits == 0 || query.trim().is_empty() {
+        if !config.features.memory {
             return Vec::new();
+        }
+        self.store_identity().await;
+        let mut snippets = Vec::new();
+        snippets.extend(self.picture_snippet().await);
+        let query = self.request.last_user_text();
+        if config.memory_hits == 0 || query.trim().is_empty() {
+            return snippets;
         }
         let started = Instant::now();
         let result = self
             .app
             .memory
             .search(&MemoryQuery {
-                collection: self.project.collection.clone(),
+                collection: self.chat.collection.clone(),
                 query: short(&query, 2_000),
-                labels: vec![format!("user:{}", self.caller.user_fp)],
-                // Spare ones, because hits of this chat are dropped.
+                labels: vec![chat_label(self.chat.id)],
+                // Spare ones, because turns the client sent are dropped.
                 limit: (config.memory_hits as u32 * 4).min(50),
+                pictures: false,
             })
             .await;
         let hits = match result {
             Ok(hits) => hits,
             Err(e) => {
                 self.trace.event("memory.skipped", json!({ "reason": e.message }));
-                return Vec::new();
+                return snippets;
             }
         };
-        let hits: Vec<MemoryHit> = hits
+        // Turns the client resent are in the history already.
+        let sent: HashSet<String> = self.request.history.iter().map(message_hash).collect();
+        let stored = self.app.store.messages(self.chat.id).await.unwrap_or_default();
+        let by_seq: HashMap<i32, &MessageRow> = stored.iter().map(|m| (m.seq, m)).collect();
+        let hits: Vec<(Option<DateTime<Utc>>, MemoryHit)> = hits
             .into_iter()
-            .filter(|h| chat_of(&h.source_key) != Some(self.chat.id))
+            .filter_map(|hit| {
+                let row = turn_of(self.chat.id, &hit.source_key).and_then(|seq| by_seq.get(&seq));
+                if row.is_some_and(|m| sent.contains(&m.content_hash)) {
+                    return None;
+                }
+                Some((row.map(|m| m.created_at), hit))
+            })
             .take(config.memory_hits)
             .collect();
         self.trace.event(
             "memory.searched",
             json!({
                 "query": self.trace.content(&query),
-                "hits": hits.iter().map(|h| json!({ "title": h.title, "score": h.score })).collect::<Vec<_>>(),
+                "collection": self.chat.collection,
+                "hits": hits.iter().map(|(_, h)| json!({ "title": h.title, "score": h.score })).collect::<Vec<_>>(),
                 "ms": started.elapsed().as_millis() as u64,
             }),
         );
-        let mut snippets = Vec::with_capacity(hits.len());
-        for hit in hits {
-            let date = match chat_of(&hit.source_key) {
-                Some(id) => self.app.store.chat(id).await.ok().flatten().map(|c| c.updated_at),
-                None => None,
-            };
-            snippets.push(Snippet { title: hit.title, text: hit.text, date });
-        }
+        snippets.extend(hits.into_iter().map(|(date, hit)| Snippet { title: hit.title, text: hit.text, date }));
         snippets
     }
 }
@@ -793,7 +842,9 @@ mod tests {
         assert!(!turn_loops(&messages[..1])[0].complete(&Shown::new()));
         let regenerated = [at(0, "user", first), at(1, "assistant", second)];
         assert!(turn_loops(&regenerated)[0].complete(&Shown::new()));
-        assert_eq!(chat_of(&format!("dialog:{first}/4")), Some(first));
+        assert_eq!(turn_of(first, &format!("dialog:{first}/4")), Some(4));
+        assert_eq!(turn_of(second, &format!("dialog:{first}/4")), None);
+        assert_eq!(turn_of(first, "dialog:identity"), None);
     }
 
     fn writer_with(failures: usize, transient: bool) -> (MemoryWriter, IngestJob, Arc<AtomicUsize>) {

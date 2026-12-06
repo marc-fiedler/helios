@@ -129,6 +129,7 @@ pub struct HeliosInfo {
     pub chat_id: Uuid,
     pub run_id: Uuid,
     pub project: String,
+    pub project_id: Uuid,
     /// `SIMPLE` or `COMPLEX` once planned.
     pub complexity: Option<String>,
     /// `running` when the run is still working (`x-helios-wait: async` or sync timeout).

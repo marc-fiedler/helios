@@ -6,6 +6,7 @@ document describes the whole system; the topic documents go deeper:
 | Document | Covers |
 |---|---|
 | [CHAT_API.md](CHAT_API.md) | The OpenAI-compatible surface: headers, request/response, streaming, client tools, errors |
+| [PROJECTS.md](PROJECTS.md) | Projects and conversations: ownership, Agents, per-conversation memory, management API |
 | [ORCHESTRATOR.md](ORCHESTRATOR.md) | The orchestrator loop: planning, plan schema and validation, DAG execution, status/stop, synthesis |
 | [PROVIDERS.md](PROVIDERS.md) | LLM provider abstraction, the four initial provider kinds, models, censored flag, specialisations, quotas and stats |
 | [INTEGRATIONS.md](INTEGRATIONS.md) | Gravity and Singularity gRPC contracts, MCP server definitions, secret placeholders |
@@ -76,7 +77,8 @@ helios/
 │   │       ├── auth.rs           caller identity (access key → user_fp), admin token check
 │   │       ├── gravity.rs        `Catalog` trait + gRPC impl + short TTL cache
 │   │       ├── memory.rs         `Memory` trait + Singularity gRPC impl (IngestDialog, Search)
-│   │       ├── projects.rs       project + chat resolution, collection naming
+│   │       ├── projects.rs       projects, conversations, ownership, the active conversation
+│   │       ├── persona.rs        each conversation's identity memory (Agent + user)
 │   │       ├── models.rs         Gravity Agents as OpenAI models
 │   │       ├── traces.rs         reading traces; retention.rs the janitor; status.rs
 │   │       ├── chat/             OpenAI wire types, request normalisation, SSE chunk building
@@ -161,7 +163,7 @@ sequenceDiagram
     A->>H: chat(request, caller)
     H->>G: AgentCatalog.Get(agent) [verifies key]
     G-->>H: Agent {name, system_prompt}
-    H->>H: resolve project + chat, open trace
+    H->>H: resolve conversation, project Agent, orchestrator; open trace
     alt chat has an active run
         H->>O: control turn (status / stop / other)
         O-->>C: answer in agent persona
@@ -234,8 +236,10 @@ erDiagram
     }
     PROJECTS {
         uuid id PK
-        text name "slug, case-insensitive unique"
-        text collection "helios-project-<name>"
+        bigint owner_id "Gravity user id"
+        text name "unique per owner, ignoring case"
+        text agent_id "nullable"
+        text orchestrator_agent_id "nullable"
     }
     CHATS {
         uuid id PK
@@ -243,7 +247,16 @@ erDiagram
         text user_fp "HMAC of access key"
         text agent_id
         text agent_name
-        text title
+        text title "conversation name"
+        text collection "project id + chat id"
+        text persona_hash "identity memory stored"
+    }
+    ACTIVE_CONVERSATIONS {
+        bigint user_id PK
+        uuid chat_id FK
+    }
+    COLLECTION_DELETIONS {
+        text collection PK "still to delete in Singularity"
     }
     MESSAGES {
         uuid id PK
@@ -347,6 +360,7 @@ Notes:
 | Prefix | Purpose | Auth | Doc |
 |---|---|---|---|
 | `/v1/chat/completions`, `/v1/models` | OpenAI-compatible chat | `x-access-key` (or `Authorization: Bearer`) → Gravity | [CHAT_API.md](CHAT_API.md) |
+| `/v1/session`, `/v1/projects…`, `/v1/conversations…` | manage your projects and conversations | the same access key | [PROJECTS.md](PROJECTS.md) |
 | `/api/v1/providers…`, `/api/v1/provider-kinds` | provider + model CRUD, test connection, model discovery, stats | admin | [PROVIDERS.md](PROVIDERS.md) |
 | `/api/v1/orchestrator` | orchestrator settings (`GET`, `PUT`, `DELETE` = reset) | admin | [ORCHESTRATOR.md](ORCHESTRATOR.md) |
 | `/api/v1/runs…` | run status, cancel (also used by the chat control path) | admin, or the run's own access key | [ORCHESTRATOR.md](ORCHESTRATOR.md) |
@@ -373,9 +387,10 @@ flowchart LR
     snake["HELIOS_SNAKENET_TOKEN<br/>(env)"] --> gravity
 ```
 
-- **Callers**: every `/v1` call carries an access key; Helios forwards it to Gravity on the
-  `AgentCatalog.Get` it needs anyway. `UNAUTHENTICATED` → 401, `PERMISSION_DENIED` → 403,
-  `NOT_FOUND` → 404 `model_not_found`. Helios has no user database.
+- **Callers**: every `/v1` call carries an access key; Helios forwards it to Gravity
+  (`Identity.WhoAmI`, `AgentCatalog.Get`). `UNAUTHENTICATED` → 401, `PERMISSION_DENIED` → 403,
+  `NOT_FOUND` → 404 `model_not_found`. Helios has no user database: ownership uses Gravity's user id,
+  administrators are Gravity's ([PROJECTS.md](PROJECTS.md) §1).
 - **Run access**: a run can be inspected/cancelled by the admin, or over `/v1` by a request whose
   `user_fp` equals the run's.
 - **Admin**: `HELIOS_ADMIN_TOKEN` as `Authorization: Bearer` on `/api/v1/*`; the SPA asks for it
@@ -405,8 +420,6 @@ services; secrets have no defaults.
 | `HELIOS_GRAVITY_WEB_URL` | `http://localhost:8000` | Gravity web host, for Agent pictures |
 | `HELIOS_GRAVITY_CACHE_SECS` | `60` | TTL for Agents/Skills/MCP Tools per access key (0 = off) |
 | `HELIOS_SINGULARITY_GRPC_URL` | `http://localhost:8421` | Singularity gRPC |
-| `HELIOS_PROJECT_COLLECTION_PREFIX` | `helios-project-` | collection = prefix + project name |
-| `HELIOS_DEFAULT_PROJECT` | `default` | project when a request names none |
 | `HELIOS_MEMORY_HITS` | `5` | earlier-context snippets fetched per request (0 = off) |
 | `HELIOS_DATABASE_MAX_CONNECTIONS` | `10` | PostgreSQL pool size |
 | `HELIOS_ADMIN_TOKEN` | empty (open) | bearer token for `/api/v1` + SPA |
@@ -484,7 +497,7 @@ needs a shared run registry (later).
 | Orchestrator | The configured provider+model+system prompt that plans and summarises |
 | Worker | One entry of the plan's `agents` list, executed by Helios |
 | Run | One execution of a plan for one user turn |
-| Project | Groups chats; one Singularity collection `helios-project-<name>` |
-| Chat | One conversation thread inside a project |
+| Project | A user's conversations about one topic, with an Agent and optionally an orchestrator Agent |
+| Conversation (chat) | One thread inside a project, with its own Singularity collection |
 | MCP Tool (Gravity) | A Gravity catalog item whose JSON body defines an MCP **server**; a worker granted it may call that server's tools |
 | `user_fp` | Fingerprint of the caller's access key |

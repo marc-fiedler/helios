@@ -20,8 +20,9 @@ fn hanging_workers() -> std::sync::Arc<ScriptedProvider> {
 
 async fn ask(app: &common::TestApp, key: &str, content: &str) -> (StatusCode, Value) {
     let body = json!({"model": "Research Assistant", "messages": [{"role": "user", "content": content}]});
-    app.send("POST", "/v1/chat/completions", &[("x-access-key", key), ("x-helios-wait", "async")], &body.to_string())
-        .await
+    // A conversation has one task at a time, so each question gets its own project.
+    let headers = [("x-access-key", key), ("x-helios-wait", "async"), ("x-helios-project", content)];
+    app.send("POST", "/v1/chat/completions", &headers, &body.to_string()).await
 }
 
 #[tokio::test]

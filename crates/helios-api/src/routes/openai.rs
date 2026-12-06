@@ -93,7 +93,7 @@ fn sse(app: &AppState, chunks: ChunkStream) -> Response {
 /// stream of `chat.completion.chunk` events ending in `data: [DONE]`.
 #[utoipa::path(post, path = "/v1/chat/completions", tag = "openai", request_body = ChatCompletionRequest,
     params(
-        ("x-helios-project" = Option<String>, Header, description = "Project name"),
+        ("x-helios-project" = Option<String>, Header, description = "Project id or name; default: the active conversation"),
         ("x-helios-chat-id" = Option<String>, Header, description = "Continue a specific chat"),
         ("x-helios-wait" = Option<String>, Header, description = "Non-streaming: sync (default) or async"),
     ),
@@ -114,6 +114,7 @@ pub async fn chat_completions(
         ("x-helios-chat-id", start.chat_id.to_string()),
         ("x-helios-run-id", start.run_id.to_string()),
         ("x-helios-project", start.project.clone()),
+        ("x-helios-project-id", start.project_id.to_string()),
     ];
     let mut response = if start.request.stream {
         sse(&app, app.chunk_stream(start))

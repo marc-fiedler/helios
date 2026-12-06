@@ -214,29 +214,55 @@ pub struct TranscriptUpdate {
     pub append: Vec<usize>,
 }
 
-/// Clients resend the whole history; some, with an explicit chat id, send only the new input.
+/// Clients resend the whole history; some send only the new input. A conversation is shared by
+/// everything a user sends to it, so a client may also know only its latest part, or nothing of it.
 ///
-/// Messages are matched by position and content hash. The stored tail is only dropped when the
-/// client clearly rewrote history: it regenerated (sent a shorter history) or edited a user turn.
-/// Any other difference — typically a long run's answer that landed after a status question, which
-/// the client never saw in that place — keeps what is stored and appends what is unknown.
-pub fn reconcile(stored: &[(Role, String)], incoming: &[(Role, String)]) -> TranscriptUpdate {
-    let common = stored.iter().zip(incoming).take_while(|(s, i)| s.1 == i.1).count();
+/// Messages are matched by content hash from where the client's history starts in the transcript.
+/// The stored tail is only dropped when the client clearly rewrote history: it regenerated (sent a
+/// shorter history) or edited a user turn. A client that named no conversation and sent no answer
+/// only ever appends. Any other difference — typically a long run's answer that landed after a
+/// status question, which the client never saw in that place — keeps what is stored and appends
+/// what is unknown.
+pub fn reconcile(stored: &[(Role, String)], incoming: &[(Role, String)], explicit: bool) -> TranscriptUpdate {
+    let append = |indices: Vec<usize>| TranscriptUpdate { keep: None, append: indices };
     let append_from = |from: usize| (from..incoming.len()).collect::<Vec<_>>();
-    if common == stored.len() {
-        return TranscriptUpdate { keep: None, append: append_from(common) };
+    let same = |s: &[(Role, String)], i: &[(Role, String)]| s.iter().zip(i).take_while(|(s, i)| s.1 == i.1).count();
+    if !explicit && incoming.iter().all(|(role, _)| *role != Role::Assistant) {
+        // The same input again (a retry) is already there.
+        let repeated = stored.len() >= incoming.len()
+            && same(&stored[stored.len() - incoming.len()..], incoming) == incoming.len();
+        return append(if repeated { Vec::new() } else { append_from(0) });
     }
-    if common == 0 && incoming.iter().all(|(role, _)| *role != Role::Assistant) {
-        return TranscriptUpdate { keep: None, append: append_from(0) };
+    if stored.is_empty() {
+        return append(append_from(0));
     }
-    let regenerated = common == incoming.len();
-    let edited = incoming.get(common).is_some_and(|i| i.0 == Role::User && stored[common].0 == Role::User);
-    if regenerated || edited || common == 0 {
-        return TranscriptUpdate { keep: Some(common), append: append_from(common) };
+    // The longest match wins, the latest one among equals; the very start counts when it matches.
+    let offset = if same(stored, incoming) > 0 {
+        0
+    } else {
+        (0..stored.len()).max_by_key(|&at| (same(&stored[at..], incoming), at)).unwrap_or(0)
+    };
+    let tail = &stored[offset..];
+    let common = same(tail, incoming);
+    let unknown = |known: &[(Role, String)]| {
+        (common..incoming.len()).filter(|i| !known.iter().any(|s| s.1 == incoming[*i].1)).collect::<Vec<_>>()
+    };
+    if common == 0 {
+        return append(unknown(stored));
     }
-    let unknown =
-        (common..incoming.len()).filter(|i| !stored[common..].iter().any(|s| s.1 == incoming[*i].1)).collect();
-    TranscriptUpdate { keep: None, append: unknown }
+    if common == tail.len() {
+        return append(append_from(common));
+    }
+    let rewrite = |keep: usize| TranscriptUpdate { keep: Some(keep), append: append_from(common) };
+    if common == incoming.len() {
+        // One message that matches somewhere in the middle is new input, not a regeneration.
+        let regenerated = offset == 0 || common >= 2 || tail[1..].iter().all(|(role, _)| *role != Role::User);
+        return if regenerated { rewrite(offset + common) } else { append(append_from(0)) };
+    }
+    if incoming[common].0 == Role::User && tail[common].0 == Role::User {
+        return rewrite(offset + common);
+    }
+    append(unknown(&tail[common..]))
 }
 
 #[cfg(test)]
@@ -312,7 +338,7 @@ mod tests {
     }
 
     fn check(stored: &[&str], incoming: &[&str], keep: Option<usize>, append: &[usize]) {
-        let update = reconcile(&turns(stored), &turns(incoming));
+        let update = reconcile(&turns(stored), &turns(incoming), true);
         assert_eq!(update, TranscriptUpdate { keep, append: append.to_vec() }, "{stored:?} / {incoming:?}");
     }
 
@@ -337,6 +363,27 @@ mod tests {
         check(&stored, &["u1", "a-ack", "u2", "a2", "u3"], None, &[4]);
         // The client got it in the original stream, in a different place.
         check(&stored, &["u1", "a-final", "u2", "a2", "u3"], None, &[4]);
+    }
+
+    #[test]
+    fn a_client_that_knows_only_part_of_a_conversation_never_wipes_it() {
+        let stored = ["u1", "a1", "u2", "a2"];
+        // A fresh chat of a client without conversation ids, then its follow-up with the id.
+        assert_eq!(
+            reconcile(&turns(&stored), &turns(&["u3"]), false),
+            TranscriptUpdate { keep: None, append: vec![0] }
+        );
+        let after = ["u1", "a1", "u2", "a2", "u3", "a3"];
+        check(&after, &["u3", "a3", "u4"], None, &[2]);
+        // The fresh chat starts with the same words as the conversation did.
+        check(&["u1", "a1", "u1", "a9"], &["u1", "a9", "u4"], None, &[2]);
+        // Nothing in common at all.
+        check(&stored, &["u7", "a7", "u8"], None, &[0, 1, 2]);
+        // Repeating an old message is new input; regenerating the latest answer is not.
+        check(&after, &["u2"], None, &[0]);
+        check(&after, &["u3"], Some(5), &[]);
+        // A retry of an unanswered input is stored once.
+        assert_eq!(reconcile(&turns(&["u1"]), &turns(&["u1"]), false), TranscriptUpdate { keep: None, append: vec![] });
     }
 
     #[test]

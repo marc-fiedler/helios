@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use helios_proto::gravity::v1 as pb;
 use pb::agent_catalog_client::AgentCatalogClient;
+use pb::identity_client::IdentityClient;
 use pb::mcp_tool_catalog_client::McpToolCatalogClient;
 use pb::skill_catalog_client::SkillCatalogClient;
 use sha2::{Digest, Sha256};
@@ -72,6 +73,17 @@ pub struct Skill {
     pub body: String,
 }
 
+/// The Gravity user behind an access key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Identity {
+    /// Gravity's stable user id: what projects belong to.
+    pub user_id: i64,
+    pub username: String,
+    pub entitlements: Vec<String>,
+    /// Sees every user's projects and conversations.
+    pub is_admin: bool,
+}
+
 /// An item addressed by id or by (case-insensitive) name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ItemKey {
@@ -94,6 +106,8 @@ impl ItemKey {
 
 #[async_trait]
 pub trait Catalog: Send + Sync {
+    /// Who the access key belongs to, with their current entitlements.
+    async fn identity(&self, caller: &Caller) -> Result<Identity>;
     async fn get_agent(&self, caller: &Caller, key: &ItemKey) -> Result<Agent>;
     /// All Agents visible to the caller (metadata only).
     async fn list_agents(&self, caller: &Caller) -> Result<Vec<Agent>>;
@@ -229,6 +243,13 @@ fn get_request(key: &ItemKey) -> pb::GetRequest {
 
 #[async_trait]
 impl Catalog for GrpcCatalog {
+    async fn identity(&self, caller: &Caller) -> Result<Identity> {
+        let mut client = IdentityClient::new(self.channel.clone()).max_decoding_message_size(MAX_MESSAGE);
+        let user = with_retry!(self, caller, client, who_am_i, pb::WhoAmIRequest {}, GET_DEADLINE);
+        let is_admin = user.is_admin || user.entitlements.iter().any(|e| e == "admin");
+        Ok(Identity { user_id: user.id, username: user.username, entitlements: user.entitlements, is_admin })
+    }
+
     async fn get_agent(&self, caller: &Caller, key: &ItemKey) -> Result<Agent> {
         Ok(agent(with_retry!(self, caller, self.agents(), get, get_request(key), GET_DEADLINE)))
     }
@@ -306,6 +327,7 @@ impl Catalog for GrpcCatalog {
 
 #[derive(Clone)]
 enum Cached {
+    Identity(Identity),
     Agent(Agent),
     Agents(Vec<Agent>),
     Metas(Vec<ItemMeta>),
@@ -392,6 +414,15 @@ fn key(caller: &Caller, rpc: &'static str, value: impl Into<String>) -> CacheKey
 
 #[async_trait]
 impl Catalog for CachedCatalog {
+    async fn identity(&self, caller: &Caller) -> Result<Identity> {
+        let fetch = self.inner.identity(caller);
+        let unwrap = |c| match c {
+            Cached::Identity(i) => Some(i),
+            _ => None,
+        };
+        Ok(self.cached(key(caller, "identity", ""), Cached::Identity, unwrap, fetch).await?.0)
+    }
+
     async fn get_agent(&self, caller: &Caller, item: &ItemKey) -> Result<Agent> {
         let (mut agent, cached) = self
             .cached(

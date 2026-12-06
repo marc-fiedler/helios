@@ -39,6 +39,7 @@ pub const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
     modifiers(&SecuritySchemes),
     tags(
         (name = "openai", description = "OpenAI-compatible chat API (access key)"),
+        (name = "projects", description = "Your projects and conversations (access key)"),
         (name = "system", description = "Health and status"),
         (name = "providers", description = "LLM providers and models (admin)"),
         (name = "orchestrator", description = "Orchestrator settings (admin)"),
@@ -75,6 +76,16 @@ fn api_router(_app: Option<&AppState>) -> OpenApiRouter<AppState> {
         .routes(routes!(routes::openai::models))
         .routes(routes!(routes::openai::model))
         .routes(routes!(routes::openai::model_picture))
+        .routes(routes!(routes::projects::session))
+        .routes(routes!(routes::projects::list, routes::projects::create))
+        .routes(routes!(routes::projects::get, routes::projects::update, routes::projects::delete))
+        .routes(routes!(routes::projects::conversations, routes::projects::create_conversation))
+        .routes(routes!(
+            routes::projects::conversation,
+            routes::projects::rename_conversation,
+            routes::projects::delete_conversation
+        ))
+        .routes(routes!(routes::projects::activate))
         .routes(routes!(routes::system::health))
         .routes(routes!(routes::system::status))
         .routes(routes!(routes::orchestrator::get, routes::orchestrator::put, routes::orchestrator::delete))
@@ -140,6 +151,12 @@ mod tests {
             "/v1/models",
             "/v1/models/{model}",
             "/v1/models/{model}/picture",
+            "/v1/session",
+            "/v1/projects",
+            "/v1/projects/{project_id}",
+            "/v1/projects/{project_id}/conversations",
+            "/v1/conversations/{conversation_id}",
+            "/v1/conversations/{conversation_id}/activate",
             "/health",
             "/api/v1/status",
             "/api/v1/provider-kinds",

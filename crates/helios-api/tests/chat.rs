@@ -113,9 +113,9 @@ async fn persona_chat_streams_and_stores_only_new_turns() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(error["error"]["code"], "chat_not_found");
 
-    let (status, error) = app
-        .send("POST", "/v1/chat/completions", &[KEY, ("x-helios-project", "no spaces")], &body("hi", json!({})))
-        .await;
+    let long = "x".repeat(101);
+    let (status, error) =
+        app.send("POST", "/v1/chat/completions", &[KEY, ("x-helios-project", &long)], &body("hi", json!({}))).await;
     assert_eq!((status, error["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_project")));
     let (status, error) = app.send("POST", "/v1/chat/completions", &[KEY], &body("hi", json!({"n": 3}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);

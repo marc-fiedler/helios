@@ -13,20 +13,23 @@ use super::{RunStatus, UsageBreakdown};
 use crate::Helios;
 use crate::auth::Caller;
 use crate::chat::request::NormalizedRequest;
-use crate::gravity::Agent;
+use crate::gravity::{Agent, Identity};
 use crate::mcp::pool::McpPool;
 use crate::media::{self, Media};
 use crate::orchestrator::select::Probe;
 use crate::orchestrator::settings::{ResolvedModel, RunSettings};
 use crate::providers::metered::{self, CallContext, Completion};
 use crate::providers::{ChatCall, ChatStream, ProviderError, ProviderErrorKind, Purpose};
-use crate::store::chats::{ChatRow, ProjectRow};
+use crate::store::chats::ChatRow;
+use crate::store::projects::ProjectRow;
 use crate::trace::RunTrace;
 
 pub struct RunContext {
     pub app: Arc<Helios>,
     pub handle: Arc<RunHandle>,
     pub caller: Caller,
+    /// The Gravity user behind the caller's key.
+    pub user: Identity,
     pub agent: Agent,
     pub project: ProjectRow,
     pub chat: ChatRow,
@@ -47,6 +50,7 @@ impl RunContext {
         app: Arc<Helios>,
         handle: Arc<RunHandle>,
         caller: Caller,
+        user: Identity,
         agent: Agent,
         project: ProjectRow,
         chat: ChatRow,
@@ -59,6 +63,7 @@ impl RunContext {
             app,
             handle,
             caller,
+            user,
             agent,
             project,
             chat,

@@ -42,6 +42,13 @@ async fn requests_are_traced_filtered_and_redacted() {
     assert_eq!(next["items"][0]["run_id"], run_ids[0].as_str());
     assert_eq!(next["next_cursor"], Value::Null);
 
+    // The list searches conversation names.
+    let (_, first) = app.send("GET", &format!("/api/v1/traces/{}", run_ids[0]), &[], "").await;
+    let path = format!("/v1/conversations/{}", first["run"]["chat_id"].as_str().unwrap());
+    let rename = json!({ "name": "alpha 100% question" }).to_string();
+    let (status, renamed) = app.send("PATCH", &path, &[("x-access-key", &key)], &rename).await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+
     let count = |v: &Value| v["items"].as_array().unwrap().len();
     for (query, expected) in [
         ("project=ACME", 1),
