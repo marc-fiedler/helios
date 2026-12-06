@@ -5,9 +5,10 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use axum::http::StatusCode;
+use helios_core::media::{Media, MediaKind};
 use helios_core::providers::Purpose;
 use helios_core::testing::catalog::{FakeCatalog, GOOD_KEY};
-use helios_core::testing::scripted::{ScriptedProvider, simple_orchestrator, simple_plan, text};
+use helios_core::testing::scripted::{Script, ScriptedProvider, simple_orchestrator, simple_plan, text};
 use serde_json::{Value, json};
 
 async fn ask(app: &common::TestApp, key: &str, content: &str) -> Value {
@@ -105,5 +106,33 @@ async fn turns_are_uploaded_one_by_one_with_topics_and_pictures() {
     // The second planning call was told the topic of the first.
     let plans: Vec<_> = model.calls().into_iter().filter(|c| c.purpose == Purpose::Plan).collect();
     assert!(plans[1].messages[0].plain_text().contains("- pelican migration"));
+    app.drop_database().await;
+}
+
+/// A picture the model returns as a file, with no text at all, is part of its turn in memory.
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn a_generated_picture_is_part_of_the_turn() {
+    let model = ScriptedProvider::new(|call, _| {
+        if call.purpose == Purpose::Plan {
+            text(simple_plan().to_string())
+        } else {
+            let url = "data:image/png;base64,iVBORw0KGgo=".to_string();
+            Script { media: vec![Media { kind: MediaKind::Image, url }], ..text("") }
+        }
+    });
+    let app = common::app_with(FakeCatalog::with_agent(), Some(model), &[]).await;
+    app.configure(&[("orchestrator", true)]).await;
+
+    ask(&app, GOOD_KEY, "draw a pelican").await;
+    app.memory_settled().await;
+
+    let dialogs = app.memory.dialogs();
+    assert_eq!(dialogs.len(), 1, "{dialogs:?}");
+    assert_eq!(dialogs[0].turns.len(), 2);
+    let pictures = &dialogs[0].pictures;
+    assert_eq!(pictures.len(), 1, "{pictures:?}");
+    assert_eq!((pictures[0].turn, pictures[0].content_type.as_str()), (1, "image/png"));
+    assert_eq!(pictures[0].data, b"\x89PNG\r\n\x1a\n");
     app.drop_database().await;
 }

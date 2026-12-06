@@ -164,10 +164,11 @@ surface `/v1`, admin surface `/api/v1`) ← `crates/helios-server` (the `helios`
 | 2026-12-06 | Workers receive only their task, the results they wait for, their granted MCP tools and (text) attached pictures: no user request, history, memory, persona, plan or client tools. A SIMPLE request is answered directly only by the orchestrator's model for text; anything else is delegated and rephrased by a synthesis call | an image model was sent the persona, the chat and shell tools and role-played instead of drawing; the user wants workers streamlined and unaware of the wider plan |
 | 2026-12-06 | Hugging Face `image` agents use `/images/generations` with `{model, prompt, response_format: "b64_json"}` only | that is the request shape Hugging Face picture endpoints expect |
 | 2026-12-06 | After the orchestrator's model and those that answered in the last 10 minutes, candidates are ordered idle before busy, then by success record (successes+1)/(successes+errors+2). Replaces "most recently used ever, then by name" | the user wants the next model picked by availability and reliability |
+| 2026-12-06 | Pictures delivered to the client are stored with the answer (`message_pictures`, cascading on regenerate/edit) and uploaded to Singularity as pictures of that turn, where they are captioned and image-embedded | they reached the client as files outside the message text, so memory never saw them |
 
 ## Open items
 
-- Media is not stored: an answer delivered later (client gone) and the Chats pages have the text only. Generation APIs outside chat completions (images/speech/video endpoints, Gemini native) are not called.
+- Only the pictures of answers are stored (for memory); video and audio are not. An answer delivered later (client gone) and the Chats pages have the text only. Generation APIs outside chat completions (images/speech/video endpoints, Gemini native) are not called.
 - Only Hugging Face `image` agents use a media API; audio and video purposes, and images on other provider kinds, are still chat calls.
 - Confirm the provisional palette (`docs/DESIGN_GUIDELINE.md`).
 - **Secrets and trust:** anyone who can publish an internal or public MCP Tool in Gravity can have a

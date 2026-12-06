@@ -116,9 +116,11 @@ sequenceDiagram
 - **Topics:** the planner returns `topics` (≤ 3) in the plan and is told the user's earlier ones so it
   reuses them. Singularity connects turns sharing a topic (`topic` link), across chats of the project;
   `topic_scope` = `user_fp`, so users are never connected. Control turns have no plan, so no topics.
-- **Pictures:** `data:image/…;base64` pictures — content parts of the request, or embedded in an
-  answer (`![alt](data:…)`) — are sent as bytes, captioned and embedded by Singularity's picture
-  pipeline and linked to the turn. The text keeps `[picture: alt]`. Web addresses are **not**
+- **Pictures:** `data:image/…;base64` pictures — content parts of the request, embedded in an
+  answer (`![alt](data:…)`), or handed to the client as `images` (CHAT_API §5.1; kept in
+  `message_pictures` with the answer, at most 32 per turn) — are sent as bytes, captioned and embedded by Singularity's picture
+  pipeline and linked to the turn. The text keeps `[picture: alt]`; an answer
+  without any text is the turn `[picture]`. Web addresses are **not**
   downloaded (a model chooses them; fetching would be server-side request forgery).
 - Turns: `speaker` = `user`, the Agent's name or `tool`; tool calls are short Markdown notes.
 - `title` = first line of the request (80 chars). `labels`: `helios`, `agent:<slug>`,

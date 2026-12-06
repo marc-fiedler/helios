@@ -26,10 +26,14 @@ use crate::Helios;
 use crate::error::{Error, Result};
 use crate::providers::content_text;
 use crate::runs::context::RunContext;
-use crate::store::chats::{ChatRow, MessageRow};
+use crate::store::chats::{ChatRow, MessageRow, StoredPicture};
 use crate::trace::RunTrace;
 
-const MAX_MESSAGE: usize = 32 * 1024 * 1024;
+/// Singularity's default upload limit, which bounds its gRPC requests.
+const MAX_MESSAGE: usize = 128 * 1024 * 1024;
+/// Singularity refuses a dialog with more pictures or bytes, text included, so extras stay behind.
+const MAX_PICTURES: usize = 32;
+const MAX_PICTURE_BYTES: usize = 120 * 1024 * 1024;
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
 const INGEST_TIMEOUT: Duration = Duration::from_secs(120);
 const SNIPPET_CHARS: usize = 1_500;
@@ -261,7 +265,7 @@ fn short(text: &str, max: usize) -> String {
 
 /// `data:image/…;base64,…` → content type and bytes. Anything else (web addresses above all) is
 /// left alone: Helios never downloads what a message points at.
-fn decode_picture(url: &str) -> Option<(String, Vec<u8>)> {
+pub(crate) fn decode_picture(url: &str) -> Option<(String, Vec<u8>)> {
     let (content_type, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
     if !content_type.starts_with("image/") {
         return None;
@@ -311,10 +315,14 @@ fn take_pictures(text: &str) -> (String, Vec<(String, String, Vec<u8>)>) {
     (out, pictures)
 }
 
+/// Pictures shown with a message but not part of its content, by the message's position.
+pub type Shown = HashMap<i32, Vec<StoredPicture>>;
+
 /// The visible transcript: what the user saw, tool traffic as short notes, pictures apart.
 pub fn transcript<'a>(
     messages: impl IntoIterator<Item = &'a MessageRow>,
     agent_name: &str,
+    shown: &Shown,
 ) -> (Vec<Turn>, Vec<Picture>) {
     let mut turns = Vec::new();
     let mut pictures: Vec<Picture> = Vec::new();
@@ -350,11 +358,27 @@ pub fn transcript<'a>(
             }
             content.push_str(&format!("_Called tool `{name}`: {}_", short(arguments, 300)));
         }
+        let delivered = shown.get(&m.seq).map(Vec::as_slice).unwrap_or_default();
         if content.is_empty() {
-            continue;
+            // An answer may be nothing but a picture; its turn still has to exist.
+            if attached.is_empty() && delivered.is_empty() {
+                continue;
+            }
+            content = "[picture]".to_string();
         }
         let turn = turns.len() as u32;
-        for (alt, content_type, data) in attached.into_iter().chain(embedded) {
+        // An answer can both embed a picture in its text and hand it over as a file.
+        let mut found: Vec<(String, String, Vec<u8>)> = attached.into_iter().chain(embedded).collect();
+        for p in delivered {
+            if !found.iter().any(|(_, _, data)| *data == p.data) {
+                found.push((String::new(), p.content_type.clone(), p.data.clone()));
+            }
+        }
+        for (alt, content_type, data) in found {
+            let bytes: usize = pictures.iter().map(|p| p.data.len()).sum();
+            if pictures.len() >= MAX_PICTURES || bytes + data.len() > MAX_PICTURE_BYTES {
+                continue;
+            }
             let name = if alt.is_empty() { format!("Picture from {speaker}") } else { alt };
             pictures.push(Picture { turn, name, content_type, data });
         }
@@ -372,11 +396,11 @@ pub struct TurnLoop<'a> {
 
 impl TurnLoop<'_> {
     /// Answered: it ends with something the agent said, not with a pending tool call.
-    pub fn complete(&self) -> bool {
+    pub fn complete(&self, shown: &Shown) -> bool {
         self.messages.last().is_some_and(|m| {
             m.role == "assistant"
                 && m.tool_calls.as_ref().and_then(|c| c.0.as_array()).is_none_or(Vec::is_empty)
-                && !content_text(&m.content.0).trim().is_empty()
+                && (!content_text(&m.content.0).trim().is_empty() || shown.contains_key(&m.seq))
         })
     }
 }
@@ -404,10 +428,11 @@ pub fn loop_dialogs(
     collection: &str,
     messages: &[MessageRow],
     topics: &HashMap<Uuid, Vec<String>>,
+    shown: &Shown,
 ) -> Vec<(i32, Dialog)> {
     let mut dialogs: Vec<(i32, Dialog)> = Vec::new();
-    for turn_loop in turn_loops(messages).iter().filter(|l| l.complete()) {
-        let (turns, pictures) = transcript(turn_loop.messages.iter().copied(), &chat.agent_name);
+    for turn_loop in turn_loops(messages).iter().filter(|l| l.complete(shown)) {
+        let (turns, pictures) = transcript(turn_loop.messages.iter().copied(), &chat.agent_name, shown);
         let Some(request) = turns.first() else { continue };
         let first_line = request.content.lines().next().unwrap_or_default();
         let dialog_id = format!("{}/{}", chat.id, turn_loop.seq);
@@ -609,9 +634,10 @@ impl Helios {
         let project = self.store.project(chat.project_id).await.map_err(local)?.ok_or_else(gone)?;
         let messages = self.store.messages(chat_id).await.map_err(local)?;
         let topics = self.store.run_topics(chat_id).await.map_err(local)?;
+        let shown = self.store.message_pictures(chat_id).await.map_err(local)?;
         let uploaded = self.store.memory_turns(chat_id).await.map_err(local)?;
         let mut report = IngestReport { status: "unchanged", chunks: 0, picture_errors: Vec::new() };
-        for (seq, dialog) in loop_dialogs(&chat, &project.collection, &messages, &topics) {
+        for (seq, dialog) in loop_dialogs(&chat, &project.collection, &messages, &topics, &shown) {
             let fingerprint = dialog.fingerprint();
             if uploaded.get(&seq) == Some(&fingerprint) {
                 continue;
@@ -717,6 +743,7 @@ mod tests {
                 row("assistant", json!("It is sunny."), None),
             ],
             "Ada",
+            &Shown::new(),
         );
         assert!(pictures.is_empty());
         let speakers: Vec<&str> = turns.iter().map(|t| t.speaker.as_str()).collect();
@@ -741,6 +768,7 @@ mod tests {
                 row("assistant", json!(format!("Here: ![a sketch]({png}) and {png} done.")), None),
             ],
             "Ada",
+            &Shown::new(),
         );
         assert_eq!(turns[1].content, "Here: [picture: a sketch] and [picture] done.");
         assert!(!turns[0].content.contains("base64"));
@@ -760,11 +788,11 @@ mod tests {
         let loops = turn_loops(&messages);
         let seqs: Vec<Vec<i32>> = loops.iter().map(|l| l.messages.iter().map(|m| m.seq).collect()).collect();
         assert_eq!(seqs, [vec![0, 3], vec![1, 2]]);
-        assert!(loops.iter().all(TurnLoop::complete));
+        assert!(loops.iter().all(|l| l.complete(&Shown::new())));
         // Still waiting for an answer; and a regenerated answer of another run.
-        assert!(!turn_loops(&messages[..1])[0].complete());
+        assert!(!turn_loops(&messages[..1])[0].complete(&Shown::new()));
         let regenerated = [at(0, "user", first), at(1, "assistant", second)];
-        assert!(turn_loops(&regenerated)[0].complete());
+        assert!(turn_loops(&regenerated)[0].complete(&Shown::new()));
         assert_eq!(chat_of(&format!("dialog:{first}/4")), Some(first));
     }
 
@@ -825,5 +853,18 @@ mod tests {
         writer.changed(Uuid::new_v4(), None, job);
         settle().await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn delivered_pictures_belong_to_the_answer() {
+        let picture = |data: &[u8]| StoredPicture { content_type: "image/png".into(), data: data.to_vec() };
+        let shown = Shown::from([(1, vec![picture(b"one"), picture(b"one"), picture(b"two")])]);
+        let messages = [row("user", json!("draw"), None), MessageRow { seq: 1, ..row("assistant", json!(""), None) }];
+        assert!(turn_loops(&messages)[0].complete(&shown));
+        assert!(!turn_loops(&messages)[0].complete(&Shown::new()));
+        let (turns, pictures) = transcript(&messages, "Ada", &shown);
+        assert_eq!(turns[1].content, "[picture]");
+        let found: Vec<(u32, &[u8])> = pictures.iter().map(|p| (p.turn, p.data.as_slice())).collect();
+        assert_eq!(found, [(1, b"one".as_slice()), (1, b"two".as_slice())]);
     }
 }

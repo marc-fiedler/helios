@@ -1,5 +1,8 @@
 //! The life of a run: plan, execute, then persist and announce the result.
 
+use crate::media::MediaKind;
+use crate::memory::decode_picture;
+use crate::store::chats::StoredPicture;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -130,7 +133,20 @@ pub enum Mode {
 async fn persist_answer(run: &RunContext, text: &str, tool_calls: &[ToolCallRequest]) -> Result<()> {
     let message = Message { tool_calls: tool_calls.to_vec(), ..Message::assistant(text) };
     let redactor = &run.trace.redactor;
+    // Memory needs the pictures the client was shown; the text does not hold them.
+    let pictures = if run.app.config.features.memory {
+        let delivered = run.handle.events.delivered_media();
+        delivered
+            .iter()
+            .filter(|m| m.kind == MediaKind::Image)
+            .filter_map(|m| decode_picture(&m.url))
+            .map(|(content_type, data)| StoredPicture { content_type, data })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let new = NewMessage {
+        pictures,
         role: "assistant",
         content: Value::String(redactor.text(text)),
         tool_calls: (!tool_calls.is_empty())

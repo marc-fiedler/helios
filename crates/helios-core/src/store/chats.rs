@@ -42,6 +42,13 @@ pub struct MessageRow {
     pub created_at: DateTime<Utc>,
 }
 
+/// A picture that belongs to a message but is not part of its content.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredPicture {
+    pub content_type: String,
+    pub data: Vec<u8>,
+}
+
 /// A message about to be stored.
 #[derive(Debug, Clone)]
 pub struct NewMessage {
@@ -50,6 +57,7 @@ pub struct NewMessage {
     pub tool_calls: Option<Value>,
     pub tool_call_id: Option<String>,
     pub content_hash: String,
+    pub pictures: Vec<StoredPicture>,
 }
 
 impl Store {
@@ -156,6 +164,22 @@ impl Store {
         .await?)
     }
 
+    /// The pictures of the chat's messages, by the message's position.
+    pub async fn message_pictures(&self, chat_id: Uuid) -> Result<HashMap<i32, Vec<StoredPicture>>> {
+        let rows: Vec<(i32, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT m.seq, p.content_type, p.data FROM message_pictures p JOIN messages m ON m.id = p.message_id \
+             WHERE m.chat_id = $1 ORDER BY m.seq, p.position",
+        )
+        .bind(chat_id)
+        .fetch_all(self.pool())
+        .await?;
+        let mut pictures: HashMap<i32, Vec<StoredPicture>> = HashMap::new();
+        for (seq, content_type, data) in rows {
+            pictures.entry(seq).or_default().push(StoredPicture { content_type, data });
+        }
+        Ok(pictures)
+    }
+
     /// Atomically drop everything from position `keep` and append `new` after it. The chat row is
     /// locked so concurrent turns cannot interleave.
     pub async fn write_messages(
@@ -179,11 +203,12 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
         for m in new {
+            let id = Uuid::now_v7();
             sqlx::query(
                 "INSERT INTO messages (id, chat_id, seq, role, content, tool_calls, tool_call_id, run_id, content_hash) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             )
-            .bind(Uuid::now_v7())
+            .bind(id)
             .bind(chat_id)
             .bind(seq)
             .bind(m.role)
@@ -194,6 +219,17 @@ impl Store {
             .bind(&m.content_hash)
             .execute(&mut *tx)
             .await?;
+            for (position, picture) in (0i32..).zip(&m.pictures) {
+                sqlx::query(
+                    "INSERT INTO message_pictures (message_id, position, content_type, data) VALUES ($1, $2, $3, $4)",
+                )
+                .bind(id)
+                .bind(position)
+                .bind(&picture.content_type)
+                .bind(&picture.data)
+                .execute(&mut *tx)
+                .await?;
+            }
             seq += 1;
         }
         tx.commit().await?;

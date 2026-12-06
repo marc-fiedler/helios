@@ -162,6 +162,7 @@ impl Helios {
                         .then(|| redactor.value(serde_json::to_value(&m.tool_calls).unwrap_or(Value::Null))),
                     tool_call_id: m.tool_call_id.clone(),
                     content_hash: incoming[i].1.clone(),
+                    pictures: Vec::new(),
                 }
             })
             .collect();
