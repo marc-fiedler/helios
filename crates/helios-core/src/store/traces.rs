@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::FromRow;
 use sqlx::types::Json;
+
+use super::clean_json;
 use uuid::Uuid;
 
 use super::Store;
@@ -139,7 +141,7 @@ impl Store {
             .bind(&e.parent_span_id)
             .bind(&e.kind)
             // PostgreSQL's jsonb cannot hold NUL characters.
-            .bind(Json(strip_nul(&e.payload)))
+            .bind(clean_json(&e.payload))
             .bind(e.ts)
             .execute(&mut *tx)
             .await?;
@@ -237,14 +239,5 @@ impl Store {
         .bind(chat.id)
         .fetch_all(self.pool())
         .await?)
-    }
-}
-
-fn strip_nul(value: &Value) -> Value {
-    match value {
-        Value::String(s) if s.contains('\0') => Value::String(s.replace('\0', "")),
-        Value::Array(items) => Value::Array(items.iter().map(strip_nul).collect()),
-        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.replace('\0', ""), strip_nul(v))).collect()),
-        other => other.clone(),
     }
 }

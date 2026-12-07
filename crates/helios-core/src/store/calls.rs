@@ -135,7 +135,7 @@ impl Store {
         .bind(c.run_agent_id)
         .bind(c.source)
         .bind(c.name)
-        .bind(sqlx::types::Json(c.arguments))
+        .bind(super::clean_json(&c.arguments))
         .bind(c.result_preview)
         .bind(c.latency_ms)
         .bind(c.status)

@@ -72,3 +72,19 @@ impl Store {
         Ok(version.unwrap_or(0))
     }
 }
+
+/// A JSON value ready to bind to a `jsonb` column. PostgreSQL rejects `\u0000` in `jsonb`
+/// ("unsupported Unicode escape sequence") and models/tools do emit it, so NULs are dropped from
+/// every string and key instead of failing the whole turn.
+pub(crate) fn clean_json(value: &serde_json::Value) -> sqlx::types::Json<serde_json::Value> {
+    use serde_json::Value;
+    fn strip(value: &Value) -> Value {
+        match value {
+            Value::String(s) if s.contains('\0') => Value::String(s.replace('\0', "")),
+            Value::Array(items) => Value::Array(items.iter().map(strip).collect()),
+            Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.replace('\0', ""), strip(v))).collect()),
+            other => other.clone(),
+        }
+    }
+    sqlx::types::Json(strip(value))
+}

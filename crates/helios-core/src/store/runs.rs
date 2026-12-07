@@ -97,7 +97,7 @@ impl Store {
         sqlx::query("UPDATE runs SET complexity = $2, plan = $3 WHERE id = $1")
             .bind(id)
             .bind(complexity)
-            .bind(Json(plan))
+            .bind(super::clean_json(plan))
             .execute(self.pool())
             .await?;
         Ok(())
@@ -106,7 +106,7 @@ impl Store {
     pub async fn set_run_aggregate(&self, id: Uuid, aggregate: &Value) -> Result<()> {
         sqlx::query("UPDATE runs SET aggregate = $2 WHERE id = $1")
             .bind(id)
-            .bind(Json(aggregate))
+            .bind(super::clean_json(aggregate))
             .execute(self.pool())
             .await?;
         Ok(())
@@ -185,7 +185,7 @@ impl Store {
     pub async fn suspend_run(&self, id: Uuid, state: &Value) -> Result<()> {
         sqlx::query("UPDATE runs SET suspended = $2 WHERE id = $1")
             .bind(id)
-            .bind(Json(state))
+            .bind(super::clean_json(state))
             .execute(self.pool())
             .await?;
         Ok(())
